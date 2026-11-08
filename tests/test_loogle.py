@@ -40,6 +40,7 @@ def test_loads_all_documents_with_parsed_choices(docs):
     assert 190 < len(choice) < 220
     assert all(q.answers[0].replace(',', '').isdigit() for q in choice)
     assert any(len(q.answers) == 2 for q in choice)
+    assert all(q.options == tuple(parse_options(q.text)) for q in choice)
     assert {d.meta['bucket'] for d in docs} <= {'16K', '32K', '64K'}
 
 

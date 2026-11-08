@@ -52,6 +52,18 @@ def test_ordering_choice_compares_sequences():
     assert score(make_trace('1,2,3'), ORDER, frozenset())['correct'] is False
 
 
+def test_ordering_answered_as_a_list_of_option_texts_is_matched_by_text():
+    q = Question('q', 'Order\n1. Rock\n2. DJ\n3. Jazz\n4. turbo-folk', ('3,1,4,2',), 'choice',
+                 options=('Rock', 'DJ', 'Jazz', 'turbo-folk'))
+    renumbered = 'The order is:\n1. Jazz (1952)\n2. Rock\n3. turbo-folk\n4. DJ'
+    original_numbers = '3. Jazz\n1. Rock\n4. turbo-folk\n2. DJ'
+    wrong_order = '3. Jazz\n1. Rock\n2. DJ\n4. turbo-folk'
+    assert score(make_trace(renumbered), q, frozenset())['correct'] is True
+    assert score(make_trace(original_numbers), q, frozenset())['correct'] is True
+    assert score(make_trace(wrong_order), q, frozenset())['correct'] is False
+    assert score(make_trace(renumbered), ORDER, frozenset())['correct'] is False
+
+
 def test_no_answer_scores_zero_and_breaks_protocol():
     s = score(make_trace(None), SHORT, frozenset({1}))
     assert (s['has_answer'], s['correct'], s['em'], s['f1'], s['followed_protocol']) == (False, False, 0.0, 0.0, False)

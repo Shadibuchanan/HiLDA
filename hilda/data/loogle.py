@@ -172,7 +172,8 @@ def _build_document(doc_id: str, rows: list[dict], threshold: float) -> Document
         stats['missed'] += len(missed)
         missed_items += [(row['id'], m) for m in missed]
         kind, answers = _answers(str(row['answer']).strip(), options)
-        questions.append(Question(row['id'], row['question'], answers, kind, tuple(dict.fromkeys(spans))))
+        questions.append(Question(row['id'], row['question'], answers, kind, tuple(dict.fromkeys(spans)),
+                                  options=tuple(options)))
     n_tokens = len(context) // 4
     located = stats['exact'] + stats['fuzzy']
     meta = dict(bucket=length_bucket(n_tokens), n_tokens=n_tokens, evidence_stats=stats,

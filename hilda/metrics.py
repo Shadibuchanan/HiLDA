@@ -8,7 +8,9 @@ from hilda.types import Question, Trace
 
 MODES = ('global', 'route', 'focus', 'local')
 LONG_F1_CORRECT = 0.5
+OPTION_F1_MATCH = 0.5
 _CHOICE = re.compile(r'^\W*(?:(?:the\s+)?(?:answer|option|choice)\s*(?:is\s*)?:?\s*)?\(?(\d+(?:\s*(?:,|>|-|and|\s)\s*\d+)*)', re.I)
+_ITEM = re.compile(r'^\s*(?:[-*]\s*)?(?:(\d+)\s*[.):]?\s*)?(.*?)\s*$')
 
 
 def normalize_answer(s: str) -> str:
@@ -38,11 +40,30 @@ def f1(pred: str, golds: tuple[str, ...]) -> float:
     return max((_f1_one(pred, g) for g in golds), default=0.0)
 
 
-def choice_match(pred: str, golds: tuple[str, ...]) -> float:
+def _listed_order(pred: str, options: tuple[str, ...]) -> list[str]:
+    """Option numbers in the order a one-item-per-line answer names them.
+
+    Models often renumber the items they reorder, so a line's option text decides its number;
+    a line naming no option clearly, such as a lead-in sentence, is skipped.
+    """
+    order = []
+    for line in pred.splitlines():
+        number, text = _ITEM.match(line).groups()
+        ranked = sorted(((_f1_one(text, opt), i) for i, opt in enumerate(options, 1)), reverse=True)
+        if text and ranked[0][0] >= OPTION_F1_MATCH and (len(ranked) == 1 or ranked[0][0] > ranked[1][0]):
+            order.append(str(ranked[0][1]))
+        elif number and not text:
+            order.append(number)
+    return order
+
+
+def choice_match(pred: str, golds: tuple[str, ...], options: tuple[str, ...] = ()) -> float:
     """golds[0] is the option number(s), e.g. '3' or '2,1,3'; any further golds are option texts."""
     gold_nums = re.findall(r'\d+', golds[0])
     m = _CHOICE.match(pred)
     if m and gold_nums and re.findall(r'\d+', m.group(1)) == gold_nums:
+        return 1.0
+    if options and gold_nums and _listed_order(pred, options) == gold_nums:
         return 1.0
     return exact_match(pred, golds[1:]) if len(golds) > 1 else 0.0
 
@@ -63,7 +84,7 @@ def contains_match(pred: str, golds: tuple[str, ...]) -> float:
 
 def _is_correct(kind: str, pred: str, golds: tuple[str, ...], f1_value: float, em_value: float) -> bool:
     if kind == 'choice':
-        return bool(choice_match(pred, golds))
+        return bool(em_value)
     if kind == 'short':
         return bool(contains_match(pred, golds))
     return f1_value >= LONG_F1_CORRECT
@@ -84,7 +105,7 @@ def score(trace: Trace, question: Question, gold_chunks: frozenset[int]) -> dict
     pred = trace.answer
     has_answer = pred is not None and pred.strip() != ''
     if has_answer and question.kind == 'choice':
-        em = f1_value = choice_match(pred, question.answers)
+        em = f1_value = choice_match(pred, question.answers, question.options)
     elif has_answer:
         em, f1_value = exact_match(pred, question.answers), f1(pred, question.answers)
     else:

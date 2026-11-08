@@ -17,6 +17,7 @@ class Question:
     evidence: tuple[CharSpan, ...] = ()
     topic: str | None = None
     hops: int = 1
+    options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
