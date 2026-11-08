@@ -91,3 +91,17 @@ def test_savings_none_without_baseline_and_output_is_json_serializable():
     s = score(make_trace(full=0), SHORT, frozenset({1}))
     assert s['savings_vs_full'] is None
     json.dumps(s)
+
+
+def test_first_focus_precision_judges_the_first_named_focus():
+    from hilda.metrics import first_focus_precision
+
+    events = [{'tag': 'global', 'closing': False, 'ids': []},
+              {'tag': 'focus', 'closing': False, 'ids': [4]},
+              {'tag': 'focus', 'closing': False, 'ids': [3]}]
+    every = [{'tag': 'focus', 'closing': False, 'ids': list(range(1, 9))}]
+    assert first_focus_precision(events, [3]) == 0.0
+    assert first_focus_precision(events, [4, 7]) == 1.0
+    assert first_focus_precision(every, [3]) == 1 / 8
+    assert first_focus_precision(events, []) is None
+    assert first_focus_precision(events[:1], [3]) is None

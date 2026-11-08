@@ -55,6 +55,17 @@ def _is_correct(kind: str, pred: str, golds: tuple[str, ...], f1_value: float, e
     return f1_value >= LONG_F1_CORRECT
 
 
+def first_focus_precision(tag_events: list[dict], gold_chunks) -> float | None:
+    """Share of the chunks in the first focus that hold evidence; None without gold or a focus.
+
+    A focus on every chunk scores low, so reading everything does not count as finding the evidence.
+    """
+    if not gold_chunks:
+        return None
+    first = next((set(e['ids']) for e in tag_events if e['tag'] == 'focus' and not e['closing'] and e['ids']), None)
+    return None if first is None else len(first & set(gold_chunks)) / len(first)
+
+
 def score(trace: Trace, question: Question, gold_chunks: frozenset[int]) -> dict:
     pred = trace.answer
     has_answer = pred is not None and pred.strip() != ''

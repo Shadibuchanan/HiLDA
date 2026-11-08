@@ -14,11 +14,14 @@ from collections import defaultdict
 
 import numpy as np
 
+from hilda.metrics import first_focus_precision
+
 COLUMNS = (
     ('accuracy', 'correct'), ('em', 'em'), ('f1', 'f1'), ('evidence_recall', 'evidence_recall'),
     ('attended_decode', 'attended_decode'), ('savings_vs_full', 'savings_vs_full'),
     ('share_global', 'share_global'), ('protocol', 'followed_protocol'), ('fallback', 'used_global'),
     ('invalid_refs', 'invalid_refs'), ('generated', 'n_generated'), ('runaway', 'runaway'),
+    ('first_focus_precision', 'first_focus_precision'),
 )
 INTEGER_COLUMNS = {'attended_decode', 'generated'}
 N_BOOT = 1000
@@ -32,6 +35,7 @@ def load_rows(paths: list[str]) -> list[dict]:
                 rows += [json.loads(line) for line in f if line.strip()]
     for r in rows:
         r['runaway'] = float(r.get('stop_reason') in ('loop', 'max_tokens'))
+        r['first_focus_precision'] = first_focus_precision(r.get('tag_events', []), r.get('gold_chunks'))
     return rows
 
 
