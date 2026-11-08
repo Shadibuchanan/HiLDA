@@ -11,6 +11,7 @@ from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, Auto
 from hilda.chunking import chunk_document, evidence_chunk_ids
 from hilda.engine import Engine
 from hilda.maps import ExtractiveDescriber, LLMDescriber, build_map
+from hilda.prompt import PROMPT_VERSION
 from hilda.types import SYSTEMS, Protocol
 
 
@@ -121,7 +122,8 @@ def main(argv=None):
     systems = [SYSTEMS[name] for name in args.systems.split(',')]
     engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
     describer = DESCRIBERS[args.describer](model, tokenizer)
-    run_meta = {'model': args.model, 'describer': args.describer, **attention_layout(model)}
+    run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
+                **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink:
         for doc in DATASETS[args.dataset](args, count_tokens):

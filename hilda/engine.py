@@ -129,6 +129,9 @@ class DocumentSession:
                 if '</answer>' in text.text:
                     stop_reason = 'answer'
                     break
+                if _looping(text.text):
+                    stop_reason = 'loop'
+                    break
                 if len(text.ids) >= engine.max_new_tokens:
                     break
                 kv_len = self.cache.get_seq_length() + 1
@@ -162,9 +165,21 @@ class DocumentSession:
             tag_events=events,
             focused_chunks=_valid_ids(events, 'focus'),
             routed_pages=_valid_ids(events, 'route'),
-            used_global=any(e.tag == 'global' and not e.closing for e in events),
+            used_global='global' in steps,
             wall_seconds=time.perf_counter() - started,
         )
+
+
+LOOP_WINDOW = 160
+LOOP_REPEATS = 3
+
+
+def _looping(text: str) -> bool:
+    # greedy decoding that repeats a passage three times has entered a cycle it will
+    # not leave, so the remaining tokens would only burn GPU time
+    if len(text) < LOOP_WINDOW * LOOP_REPEATS:
+        return False
+    return text.count(text[-LOOP_WINDOW:]) >= LOOP_REPEATS
 
 
 def _valid_ids(events, tag: str) -> list[int]:

@@ -19,9 +19,14 @@ assert _DA != DEFAULT_INSTRUCTIONS, 'DEFAULT_INSTRUCTIONS wording changed upstre
 
 _MAP_FOCUS = '- <focus magic_chunks="K,M">: only magic chunks K and M are visible. Use to extract verbatim facts.'
 _MAP_LOCAL = '- <local>: no magic chunks are visible. Use to plan and synthesize facts already extracted.'
-_MAP_CLOSE = """Closing a tag returns to the view from before it opened.
+_MAP_CLOSE = """You can read only visible text. Naming a hidden magic chunk does not show it.
+Write each mode as a block, for example <focus magic_chunks="3">copy the relevant sentences</focus>.
+Closing a block returns to the view from before it opened.
+If the visible magic chunks do not contain what you need, close the block and focus on other magic chunks, or use <global>.
 Use at least one <focus> block, end with a <local> block committing to the final answer,
 and wrap the final answer in <answer>...</answer>."""
+
+PROMPT_VERSION = 'v2'
 
 INSTRUCTIONS: dict[tuple[Protocol, Layout], str] = {
     (Protocol.DIRECT, Layout.NONE): f'{_ANSWER_BELOW}\nWrap the final answer in <answer>...</answer>.',

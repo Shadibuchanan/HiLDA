@@ -175,6 +175,27 @@ def test_global_fallback_attends_to_everything():
     assert sum(trace.attended_by_mode.values()) == trace.full_attention_tokens - local_steps * hidden_chunks
 
 
+def test_focusing_every_chunk_counts_as_global():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    every = ','.join(str(c.id) for c in chunks)
+    script = f'<focus magic_chunks="{every}">look</focus><answer>x</answer>'
+    engine.model = Scripted(engine.model, engine.tokenizer.encode(script, add_special_tokens=False))
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['static_flat'], cmap)
+
+    assert trace.used_global
+    assert 'global' in trace.steps_by_mode
+
+
+def test_a_repeating_response_stops_as_a_loop():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=600)
+    script = engine.tokenizer.encode('Chunk 1: No.\n' * 80, add_special_tokens=False)
+    engine.model = Scripted(engine.model, script)
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['static_flat'], cmap)
+
+    assert trace.stop_reason == 'loop'
+    assert trace.n_generated < len(script)
+
+
 def test_loading_refuses_a_checkpoint_missing_language_weights(tmp_path):
     from safetensors.torch import load_file, save_file
 

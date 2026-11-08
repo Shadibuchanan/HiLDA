@@ -106,7 +106,7 @@ class Trace:
     system: str
     response: str
     answer: str | None
-    stop_reason: Literal['answer', 'eos', 'max_tokens']
+    stop_reason: Literal['answer', 'eos', 'loop', 'max_tokens']
     n_generated: int
     prefix_tokens: int
     suffix_tokens: int
