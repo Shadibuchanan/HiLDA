@@ -9,6 +9,11 @@
 set -euo pipefail
 : "${MODEL:?set MODEL}" "${TAG:?set TAG}"
 ROOT=~/scratch/hilda
+# backfill can start this before setup or the weight download has finished
+for _ in $(seq 1 240); do
+    grep -q SETUP_OK $ROOT/logs/setup.log 2>/dev/null && grep -q "DOWNLOADED $MODEL" $ROOT/logs/download.log 2>/dev/null && break
+    sleep 30
+done
 module load python/3.11.9
 source $ROOT/.venv/bin/activate
 export HF_HOME=$ROOT/hf HF_HUB_OFFLINE=1 HILDA_LOOGLE_PATH=$ROOT/data/longdep_qa.jsonl
