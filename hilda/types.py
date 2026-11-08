@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Literal
+
+CharSpan = tuple[int, int]
+QuestionKind = Literal['short', 'long', 'choice']
+
+
+@dataclass(frozen=True)
+class Question:
+    id: str
+    text: str
+    answers: tuple[str, ...]
+    kind: QuestionKind
+    evidence: tuple[CharSpan, ...] = ()
+    topic: str | None = None
+    hops: int = 1
+
+
+@dataclass(frozen=True)
+class Document:
+    id: str
+    title: str
+    text: str
+    questions: tuple[Question, ...]
+    source: Literal['synthetic', 'loogle']
+    meta: dict = field(default_factory=dict, hash=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: int
+    text: str
+    char_start: int
+    char_end: int
+    n_tokens: int
+
+
+@dataclass(frozen=True)
+class MapEntry:
+    chunk_id: int
+    description: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DirectoryPage:
+    id: int
+    description: str
+    entries: tuple[MapEntry, ...]
+
+
+@dataclass(frozen=True)
+class ContextMap:
+    pages: tuple[DirectoryPage, ...]
+    shortcuts: tuple[str, ...] = ()
+    construction_tokens: int = 0
+
+
+class Protocol(Enum):
+    DIRECT = 'direct'
+    DA = 'da'
+    MAP = 'map'
+
+
+class Layout(Enum):
+    NONE = 'none'
+    FLAT = 'flat'
+    HIERARCHICAL = 'hierarchical'
+
+
+@dataclass(frozen=True)
+class SystemSpec:
+    name: str
+    protocol: Protocol
+    layout: Layout
+    refined: bool = False
+
+
+SYSTEMS: dict[str, SystemSpec] = {
+    spec.name: spec
+    for spec in (
+        SystemSpec('full', Protocol.DIRECT, Layout.NONE),
+        SystemSpec('da', Protocol.DA, Layout.NONE),
+        SystemSpec('static_flat', Protocol.MAP, Layout.FLAT),
+        SystemSpec('static_hier', Protocol.MAP, Layout.HIERARCHICAL),
+    )
+}
+
+
+@dataclass(frozen=True)
+class TagEvent:
+    step: int
+    tag: str
+    closing: bool
+    ids: tuple[int, ...] = ()
+    invalid_ids: tuple[int, ...] = ()
+
+
+@dataclass
+class Trace:
+    doc_id: str
+    question_id: str
+    system: str
+    response: str
+    answer: str | None
+    stop_reason: Literal['answer', 'eos', 'max_tokens']
+    n_generated: int
+    prefix_tokens: int
+    suffix_tokens: int
+    map_tokens: int
+    attended_by_mode: dict[str, int]
+    steps_by_mode: dict[str, int]
+    attended_blocks: int
+    full_attention_tokens: int
+    tag_events: list[TagEvent]
+    focused_chunks: list[int]
+    routed_pages: list[int]
+    used_global: bool
+    wall_seconds: float
