@@ -29,9 +29,11 @@ def test_normalization_follows_squad():
     assert f1('blue', ('red',)) == 0.0
 
 
-def test_short_correct_is_exact_match():
+def test_short_correct_contains_the_answer_while_em_stays_strict():
     assert score(make_trace('Paris'), SHORT, frozenset({1}))['correct'] is True
-    assert score(make_trace('Paris, France'), SHORT, frozenset({1}))['correct'] is False
+    contained = score(make_trace('Paris, France'), SHORT, frozenset({1}))
+    assert contained['correct'] is True and contained['em'] == 0.0
+    assert score(make_trace('Lyon'), SHORT, frozenset({1}))['correct'] is False
 
 
 def test_long_correct_uses_f1_threshold():
@@ -105,3 +107,13 @@ def test_first_focus_precision_judges_the_first_named_focus():
     assert first_focus_precision(every, [3]) == 1 / 8
     assert first_focus_precision(events, []) is None
     assert first_focus_precision(events[:1], [3]) is None
+
+
+def test_a_sentence_containing_the_short_answer_is_correct_but_not_an_exact_match():
+    from hilda.metrics import contains_match
+
+    sentence = 'The ensemble Quarmemen is best known for working on the symphony Zozaer.'
+    assert contains_match(sentence, ('Zozaer',)) == 1.0
+    assert contains_match('the symphony Zozaers', ('Zozaer',)) == 0.0
+    assert contains_match('Baena', ('Baenar',)) == 0.0
+    assert contains_match('Port Celandine harbor', ('Port Celandine',)) == 1.0

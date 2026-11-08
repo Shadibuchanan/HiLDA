@@ -47,11 +47,25 @@ def choice_match(pred: str, golds: tuple[str, ...]) -> float:
     return exact_match(pred, golds[1:]) if len(golds) > 1 else 0.0
 
 
+def contains_match(pred: str, golds: tuple[str, ...]) -> float:
+    """1.0 when a normalized gold answer appears as a run of whole words in the prediction.
+
+    Protocol systems tend to answer in a sentence ("X is best known for Y"), which exact match
+    would score as wrong.
+    """
+    words = normalize_answer(pred).split()
+    for gold in golds:
+        target = normalize_answer(gold).split()
+        if target and any(words[i:i + len(target)] == target for i in range(len(words) - len(target) + 1)):
+            return 1.0
+    return 0.0
+
+
 def _is_correct(kind: str, pred: str, golds: tuple[str, ...], f1_value: float, em_value: float) -> bool:
     if kind == 'choice':
         return bool(choice_match(pred, golds))
     if kind == 'short':
-        return bool(em_value)
+        return bool(contains_match(pred, golds))
     return f1_value >= LONG_F1_CORRECT
 
 

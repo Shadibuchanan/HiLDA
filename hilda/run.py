@@ -123,6 +123,7 @@ def main(argv=None):
     engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
     describer = DESCRIBERS[args.describer](model, tokenizer)
     run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
+                'seed': args.seed, 'split': args.split,
                 **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink:
@@ -144,7 +145,8 @@ def main(argv=None):
             for question, system in pending:
                 trace = session.answer(question, system, cmap)
                 gold = evidence_chunk_ids(question, chunks)
-                row = {**asdict(trace), **score(trace, question, gold), **doc_meta, 'gold_chunks': sorted(gold)}
+                row = {**asdict(trace), **score(trace, question, gold), **doc_meta, 'gold_chunks': sorted(gold),
+                       'gold_answers': list(question.answers), 'question_kind': question.kind}
                 sink.write(json.dumps(row) + '\n')
                 sink.flush()
                 print(f'{doc.id} {question.id} {system.name}: {trace.stop_reason} '

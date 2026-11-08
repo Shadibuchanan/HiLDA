@@ -246,3 +246,29 @@ def test_cli_writes_one_line_per_question_and_system_and_resumes(tmp_path):
     resumed = [json.loads(line) for line in out.read_text().splitlines()]
     assert {(r['doc_id'], r['question_id'], r['system']) for r in resumed} == keys
     assert len(resumed) == len(rows)
+
+
+def test_rescoring_restores_scores_from_rebuilt_questions(tmp_path):
+    from hilda.rescore import main as rescore
+    from hilda.run import main
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    out = tmp_path / 'run.jsonl'
+    main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
+          '--systems', 'full,static_hier', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
+          '--filler', 'offline', '--out', str(out)])
+    fresh = out.read_text().splitlines()
+
+    stale = []
+    for line in fresh:
+        row = json.loads(line)
+        del row['gold_answers'], row['question_kind']
+        row['correct'], row['em'] = not row['correct'], 0.5
+        stale.append(json.dumps(row))
+    out.write_text(''.join(line + chr(10) for line in stale))
+
+    rescore([str(out)])
+    assert [json.loads(line) for line in out.read_text().splitlines()] == [json.loads(line) for line in fresh]
