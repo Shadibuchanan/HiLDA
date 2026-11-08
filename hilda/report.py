@@ -1,7 +1,7 @@
 """Aggregate scored results into per system x dataset x length bucket tables with document-bootstrap CIs.
 
 Input rows are JSON lines holding the output of hilda.metrics.score plus `system`, `doc_id`,
-`dataset` and `bucket` (the doc.meta['bucket'] label). Missing dataset/bucket count as 'all'.
+`source` and `length_bucket`, as hilda.run writes them. Missing ones count as 'all'.
 """
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ COLUMNS = (
     ('accuracy', 'correct'), ('em', 'em'), ('f1', 'f1'), ('evidence_recall', 'evidence_recall'),
     ('attended_decode', 'attended_decode'), ('savings_vs_full', 'savings_vs_full'),
     ('share_global', 'share_global'), ('protocol', 'followed_protocol'), ('fallback', 'used_global'),
-    ('invalid_refs', 'invalid_refs'),
+    ('invalid_refs', 'invalid_refs'), ('generated', 'n_generated'), ('runaway', 'runaway'),
 )
-INTEGER_COLUMNS = {'attended_decode'}
+INTEGER_COLUMNS = {'attended_decode', 'generated'}
 N_BOOT = 1000
 
 
@@ -30,6 +30,8 @@ def load_rows(paths: list[str]) -> list[dict]:
         for path in sorted(glob.glob(pattern)) or [pattern]:
             with open(path, encoding='utf-8') as f:
                 rows += [json.loads(line) for line in f if line.strip()]
+    for r in rows:
+        r['runaway'] = float(r.get('stop_reason') in ('loop', 'max_tokens'))
     return rows
 
 
@@ -65,7 +67,7 @@ def aggregate(rows: list[dict], n_boot: int = N_BOOT, seed: int = 0) -> list[dic
     metrics = [*COLUMNS, *((k, k) for k in share_keys if k != 'share_global')]
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
-        ds, bk = r.get('dataset', 'all'), r.get('bucket', 'all')
+        ds, bk = r.get('source', 'all'), r.get('length_bucket', 'all')
         for d in {ds, 'all'}:
             for b in {bk, 'all'}:
                 groups[(d, b, r['system'])].append(r)

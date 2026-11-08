@@ -9,8 +9,8 @@ from hilda.report import aggregate, bootstrap_mean
 
 # Test fixture rows, not real results.
 def row(doc, correct, system='da', bucket='16K', tokens=400, q=0, **extra):
-    r = dict(doc_id=doc, question_id=f'{doc}-{q}', system=system, dataset='synthetic',
-             bucket=bucket, correct=correct, em=float(correct), f1=float(correct), evidence_recall=0.5,
+    r = dict(doc_id=doc, question_id=f'{doc}-{q}', system=system, source='synthetic',
+             length_bucket=bucket, correct=correct, em=float(correct), f1=float(correct), evidence_recall=0.5,
              attended_decode=tokens, savings_vs_full=0.6, share_global=0.75, share_focus=0.25,
              followed_protocol=True, used_global=False, invalid_refs=0)
     r.update(extra)

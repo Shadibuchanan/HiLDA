@@ -233,6 +233,10 @@ def test_cli_writes_one_line_per_question_and_system_and_resumes(tmp_path):
     assert len(rows) == len(keys) == n_questions * 4
     assert {r['system'] for r in rows} == {'full', 'da', 'static_flat', 'static_hier'}
 
+    from hilda.report import aggregate
+    groups = {(r['dataset'], r['bucket'], r['system']) for r in aggregate(rows, 10)}
+    assert ('synthetic', '4K', 'static_hier') in groups
+
     main(argv)
     assert len(out.read_text().splitlines()) == len(rows)
 
