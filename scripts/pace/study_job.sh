@@ -52,7 +52,7 @@ run_task() {
                     --out "$R/$tag-synthetic-extractive-${c:-question}.jsonl"
             fi ;;
         judge)
-            python -m hilda.judge --model "$model" $R/study-*.jsonl ;;
+            python -m hilda.judge --model "$model" $R/study*-g*.jsonl ;;
         *) echo "unknown task $2" >&2; return 1 ;;
     esac
 }
