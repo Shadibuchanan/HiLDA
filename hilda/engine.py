@@ -11,7 +11,7 @@ from transformers import DynamicCache
 
 from hilda.controller import CONTROLLERS, Controller
 from hilda.prompt import Prefix, build_prefix, build_suffix
-from hilda.types import Chunk, ContextMap, Document, Question, SystemSpec, Trace
+from hilda.types import Chunk, ContextMap, Document, Protocol, Question, SystemSpec, Trace
 
 ANSWER = re.compile(r'<answer>(.*?)(?:</answer>|\Z)', re.S)
 
@@ -107,7 +107,10 @@ class DocumentSession:
     cache: DynamicCache
 
     @torch.inference_mode()
-    def answer(self, question: Question, system: SystemSpec, cmap: ContextMap | None) -> Trace:
+    def answer(self, question: Question, system: SystemSpec, cmap: ContextMap | None,
+               hide_chunks_from_input: bool = False) -> Trace:
+        # with hide_chunks_from_input a map system reads its instructions, map and question
+        # without seeing the document, so the model learns chunk content only by opening chunks
         started = time.perf_counter()
         engine, model = self.engine, self.engine.model
         suffix = build_suffix(engine.tokenizer, len(self.prefix.ids), system, cmap, question)
@@ -117,7 +120,10 @@ class DocumentSession:
         blocks = full = 0
         stop_reason = 'max_tokens'
         try:
-            logits = forward(model, list(suffix.ids), self.cache)
+            input_mask = None
+            if hide_chunks_from_input and system.protocol is Protocol.MAP:
+                input_mask = _without_chunks(self.prefix, len(suffix.ids), model.device)
+            logits = forward(model, list(suffix.ids), self.cache, input_mask)
             while True:
                 token = int(logits.argmax())
                 if token in engine.stop_ids:
@@ -167,7 +173,21 @@ class DocumentSession:
             routed_pages=_valid_ids(events, 'route'),
             used_global='global' in steps,
             wall_seconds=time.perf_counter() - started,
+            input_attended=_input_attended(self.prefix, len(suffix.ids), input_mask),
         )
+
+
+def _without_chunks(prefix: Prefix, n_input: int, device) -> torch.Tensor:
+    mask = torch.ones(len(prefix.ids) + n_input, dtype=torch.bool, device=device)
+    for start, end in prefix.chunk_spans.values():
+        mask[start:end] = False
+    return mask
+
+
+def _input_attended(prefix: Prefix, n_input: int, mask: torch.Tensor | None) -> int:
+    # each input token reads the visible part of the prefix plus the input tokens before it
+    visible = len(prefix.ids) if mask is None else int(mask[:len(prefix.ids)].sum())
+    return n_input * visible + n_input * (n_input + 1) // 2
 
 
 LOOP_WINDOW = 160

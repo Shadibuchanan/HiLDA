@@ -182,30 +182,18 @@ PAGE_PROMPT = """These are descriptions of consecutive sections of one document:
 Write one sentence of at most 40 words saying what these sections cover together. Reply with the sentence only."""
 
 
-class LLMDescriber:
-    def __init__(self, model, tokenizer, max_new_tokens: int = 96):
+class TextGenerator:
+    """Greedy chat completion on the frozen model; counts every prompt and reply token,
+    and the KV reads of each call under full attention."""
+
+    def __init__(self, model, tokenizer):
         self.model = model
         self.tokenizer = tokenizer
-        self.max_new_tokens = max_new_tokens
         self.tokens_used = 0
-
-    def describe_chunks(self, chunks: Sequence[Chunk]) -> list[MapEntry]:
-        return [self._describe_chunk(chunk) for chunk in chunks]
-
-    def describe_page(self, entries: Sequence[MapEntry], chunks: Sequence[Chunk]) -> str:
-        listing = '\n'.join(f'- {e.description}' for e in entries)
-        return _first_line(self._generate(PAGE_PROMPT.format(descriptions=listing)))
-
-    def _describe_chunk(self, chunk: Chunk) -> MapEntry:
-        reply = self._generate(CHUNK_PROMPT.format(text=chunk.text))
-        description = _field(reply, 'Description') or _first_line(reply)
-        candidates = (a.strip() for a in (_field(reply, 'Aliases') or '').split(';'))
-        lowered = chunk.text.lower()
-        aliases = tuple(dict.fromkeys(a for a in candidates if a and a.lower() in lowered))
-        return MapEntry(chunk.id, description, aliases)
+        self.reads_used = 0
 
     @torch.inference_mode()
-    def _generate(self, prompt: str) -> str:
+    def __call__(self, prompt: str, max_new_tokens: int) -> str:
         text = self.tokenizer.apply_chat_template(
             [{'role': 'user', 'content': prompt}], tokenize=False, add_generation_prompt=True
         )
@@ -213,18 +201,44 @@ class LLMDescriber:
         out = self.model.generate(
             input_ids=ids,
             attention_mask=torch.ones_like(ids),
-            max_new_tokens=self.max_new_tokens,
+            max_new_tokens=max_new_tokens,
             do_sample=False,
             pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
         )
         self.tokens_used += out.shape[1]
+        self.reads_used += out.shape[1] * (out.shape[1] + 1) // 2
         return self.tokenizer.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
 
 
-def _field(reply: str, name: str) -> str | None:
+class LLMDescriber:
+    def __init__(self, model, tokenizer, max_new_tokens: int = 96):
+        self.generate = TextGenerator(model, tokenizer)
+        self.max_new_tokens = max_new_tokens
+
+    @property
+    def tokens_used(self) -> int:
+        return self.generate.tokens_used
+
+    def describe_chunks(self, chunks: Sequence[Chunk]) -> list[MapEntry]:
+        return [self._describe_chunk(chunk) for chunk in chunks]
+
+    def describe_page(self, entries: Sequence[MapEntry], chunks: Sequence[Chunk]) -> str:
+        listing = '\n'.join(f'- {e.description}' for e in entries)
+        return first_line(self.generate(PAGE_PROMPT.format(descriptions=listing), self.max_new_tokens))
+
+    def _describe_chunk(self, chunk: Chunk) -> MapEntry:
+        reply = self.generate(CHUNK_PROMPT.format(text=chunk.text), self.max_new_tokens)
+        description = reply_field(reply, 'Description') or first_line(reply)
+        candidates = (a.strip() for a in (reply_field(reply, 'Aliases') or '').split(';'))
+        lowered = chunk.text.lower()
+        aliases = tuple(dict.fromkeys(a for a in candidates if a and a.lower() in lowered))
+        return MapEntry(chunk.id, description, aliases)
+
+
+def reply_field(reply: str, name: str) -> str | None:
     match = re.search(rf'{name}\s*:\s*(.+)', reply)
     return match.group(1).strip() if match else None
 
 
-def _first_line(reply: str) -> str:
+def first_line(reply: str) -> str:
     return next((line.strip() for line in reply.splitlines() if line.strip()), '')

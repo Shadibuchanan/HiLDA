@@ -1,0 +1,123 @@
+import copy
+import json
+
+import torch
+
+from hilda.data import make_document, study_split
+from hilda.data.synthetic import offline_filler
+from hilda.types import SYSTEMS, Protocol
+from tests.test_engine import build, comparable, corrupt
+from tests.tiny_models import SMOL, tiny_llama, tokenizer
+
+
+def paired_document(seed=3):
+    return make_document(seed, 4000, 8, offline_filler(80, seed), paired=True)
+
+
+def test_paired_documents_add_a_reverse_question_over_the_same_evidence():
+    plain = make_document(3, 4000, 8, offline_filler(80, 3))
+    paired = paired_document()
+
+    assert paired.text == plain.text
+    forward = [q for q in paired.questions if paired.meta['directions'][q.id] == 'forward']
+    assert tuple(forward) == plain.questions
+    by_id = {q.id: q for q in paired.questions}
+    for q in forward:
+        reverse = by_id[q.id + 'r']
+        assert reverse.evidence == q.evidence and reverse.answers != q.answers
+        assert q.answers[0] in reverse.text and reverse.answers[0] in q.text
+        assert reverse.answers[0] in paired.text
+
+
+def test_the_study_split_holds_out_revisited_and_unvisited_chains_in_both_directions():
+    doc = paired_document()
+    adapt, held, group = study_split(doc)
+    chain, direction = doc.meta['chains'], doc.meta['directions']
+
+    assert len(adapt) == 4 and len(held) == 8
+    assert {q.id for q in adapt}.isdisjoint(q.id for q in held)
+    adapted = {chain[q.id] for q in adapt}
+    revisit = [q for q in held if group[q.id] == 'revisit']
+    shift = [q for q in held if group[q.id] == 'shift']
+    assert {chain[q.id] for q in revisit} == adapted
+    assert {chain[q.id] for q in shift}.isdisjoint(adapted)
+    for questions in (adapt, revisit, shift):
+        assert sorted(direction[q.id] for q in questions) == ['forward', 'forward', 'reverse', 'reverse']
+    assert study_split(doc) == (adapt, held, group)
+
+
+def test_documents_without_chains_split_their_questions_in_half():
+    doc = make_document(3, 4000, 8, offline_filler(80, 3))
+    adapt, held, group = study_split(doc)
+    assert len(adapt) == 4 and len(held) == 4
+    assert set(group.values()) == {'unpaired'}
+
+
+def test_a_map_system_reading_its_input_hidden_never_depends_on_chunk_content():
+    engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
+    session = engine.open_document(doc, chunks)
+    question = doc.questions[0]
+    prefix_len = len(session.prefix.ids)
+    chunk_positions = torch.zeros(prefix_len, dtype=torch.bool)
+    for start, end in session.prefix.chunk_spans.values():
+        chunk_positions[start:end] = True
+
+    for system in (s for s in SYSTEMS.values() if s.protocol is Protocol.MAP):
+        clean = session.answer(question, system, cmap, True)
+        intact = copy.deepcopy(session.cache)
+        with torch.inference_mode():
+            corrupt(session.cache, chunk_positions, sliding_only=False)
+        assert comparable(session.answer(question, system, cmap, True)) == comparable(clean)
+        session.cache = intact
+
+        n = clean.suffix_tokens
+        visible = prefix_len - int(chunk_positions.sum())
+        assert clean.input_attended == n * visible + n * (n + 1) // 2
+        opened = session.answer(question, system, cmap)
+        assert opened.input_attended == n * prefix_len + n * (n + 1) // 2
+
+    for name in ('full', 'da'):
+        assert comparable(session.answer(question, SYSTEMS[name], None, True)) == \
+            comparable(session.answer(question, SYSTEMS[name], None))
+
+
+def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_path):
+    from hilda.study import main
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    out = tmp_path / 'study.jsonl'
+    argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
+            '--shard', '1/2', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
+            '--filler', 'offline', '--out', str(out)]
+
+    main(argv)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len({r['doc_id'] for r in rows}) == 1
+    by_system = {}
+    for r in rows:
+        by_system.setdefault(r['system'], []).append(r)
+    assert set(by_system) == set(SYSTEMS)
+    for name, group in by_system.items():
+        phases = [r['phase'] for r in group]
+        if SYSTEMS[name].refined:
+            assert phases == ['adapt'] * 4 + ['heldout'] * 8
+            assert [r['adapt_step'] for r in group[:4]] == [0, 1, 2, 3]
+            assert all('refine_tokens_total' in r for r in group)
+        else:
+            assert phases == ['heldout'] * 8
+        assert {r['group'] for r in group if r['phase'] == 'heldout'} == {'revisit', 'shift'}
+        assert all(r['input_view'] == 'hidden' and r['split'] == 'eval' for r in group)
+    held = {r['question_id'] for r in by_system['full']}
+    assert all({r['question_id'] for r in g if r['phase'] == 'heldout'} == held for g in by_system.values())
+    static, full = by_system['static_hier'][0], by_system['full'][0]
+    assert static['attended_input'] < full['attended_input'] * static['suffix_tokens'] / full['suffix_tokens']
+
+    maps = [json.loads(line) for line in out.with_suffix('.maps.jsonl').read_text().splitlines()]
+    assert sorted(m['system'] for m in maps) == ['refined_flat', 'refined_hier']
+    assert all(len(m['updates']) == 4 and m['final_map'] for m in maps)
+
+    main(argv)
+    assert len(out.read_text().splitlines()) == len(rows)

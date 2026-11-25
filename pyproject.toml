@@ -18,6 +18,7 @@ test = ["pytest"]
 [project.scripts]
 hilda-run = "hilda.run:main"
 hilda-report = "hilda.report:main"
+hilda-study = "hilda.study:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

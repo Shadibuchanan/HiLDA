@@ -130,6 +130,7 @@ def score(trace: Trace, question: Question, gold_chunks: frozenset[int]) -> dict
         used_global=bool(trace.used_global),
         followed_protocol=bool(focused) and has_answer if protocol else None,
         attended_decode=attended,
+        attended_input=trace.input_attended,
         savings_vs_full=1 - attended / trace.full_attention_tokens if trace.full_attention_tokens > 0 else None,
         n_generated=trace.n_generated,
     )

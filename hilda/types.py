@@ -87,6 +87,8 @@ SYSTEMS: dict[str, SystemSpec] = {
         SystemSpec('da', Protocol.DA, Layout.NONE),
         SystemSpec('static_flat', Protocol.MAP, Layout.FLAT),
         SystemSpec('static_hier', Protocol.MAP, Layout.HIERARCHICAL),
+        SystemSpec('refined_flat', Protocol.MAP, Layout.FLAT, refined=True),
+        SystemSpec('refined_hier', Protocol.MAP, Layout.HIERARCHICAL, refined=True),
     )
 }
 
@@ -121,3 +123,4 @@ class Trace:
     routed_pages: list[int]
     used_global: bool
     wall_seconds: float
+    input_attended: int = 0

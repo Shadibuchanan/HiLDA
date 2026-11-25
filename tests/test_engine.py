@@ -10,7 +10,7 @@ from hilda.controller import CONTROLLERS
 from hilda.engine import Engine, forward, kv_mask, new_cache, prefill
 from hilda.maps import ExtractiveDescriber, build_map
 from hilda.prompt import build_suffix
-from hilda.types import SYSTEMS, Protocol
+from hilda.types import SYSTEMS, Layout, Protocol
 from tests.tiny_models import GEMMA4, SMOL, TINY_MODELS, make_document, tiny_llama, tokenizer
 
 PROMPT_LEN = 48
@@ -108,14 +108,14 @@ def test_accounting_matches_each_system_initial_visibility():
 
         assert trace.full_attention_tokens == sum(kv_lens)
         expected_mode, hidden = {
-            'full': ('direct', 0),
-            'da': ('global', 0),
-            'static_flat': ('local', hidden_chunks),
-            'static_hier': ('local', hidden_chunks + hidden_pages),
-        }[system.name]
+            (Protocol.DIRECT, Layout.NONE): ('direct', 0),
+            (Protocol.DA, Layout.NONE): ('global', 0),
+            (Protocol.MAP, Layout.FLAT): ('local', hidden_chunks),
+            (Protocol.MAP, Layout.HIERARCHICAL): ('local', hidden_chunks + hidden_pages),
+        }[system.protocol, system.layout]
         assert trace.steps_by_mode == {expected_mode: steps}
         assert trace.attended_by_mode == {expected_mode: sum(kv_lens) - steps * hidden}
-        assert (trace.map_tokens > 0) == system.name.startswith('static')
+        assert (trace.map_tokens > 0) == (system.protocol is Protocol.MAP)
         if system.name == 'full':
             assert trace.attended_blocks == sum(-(-n // 16) for n in kv_lens)
 
@@ -265,7 +265,7 @@ def test_rescoring_restores_scores_from_rebuilt_questions(tmp_path):
     stale = []
     for line in fresh:
         row = json.loads(line)
-        del row['gold_answers'], row['question_kind']
+        del row['gold_answers'], row['question_kind'], row['input_attended'], row['attended_input']
         row['correct'], row['em'] = not row['correct'], 0.5
         stale.append(json.dumps(row))
     out.write_text(''.join(line + chr(10) for line in stale))

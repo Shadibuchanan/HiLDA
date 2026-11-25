@@ -1,0 +1,71 @@
+#!/bin/bash
+# Runs inside a Slurm allocation, started by study.sbatch once the code is marked ready.
+#
+# GROUPS_SPEC lists process groups separated by ';'. Each group is TAG@DEVICES=task,task,... and runs
+# its tasks in order on its own GPUs, where DEVICES indexes this job's GPUs and TAG picks the model:
+#   GROUPS_SPEC="g31@0,1=study:loogle:0/2:20,study:synthetic:0/2:2;g31@2,3=study:loogle:1/2:20"
+# Tasks:
+#   study:DATASET:SHARD:DOCS   held-out study on evaluation documents (resumes from its output)
+#   devab:DATASET[:DOCS]       static maps on the development set with the input read hidden
+#   judge                      rubric judge over every study file's free-text answers
+set -uo pipefail
+: "${GROUPS_SPEC:?set GROUPS_SPEC}"
+ROOT=~/scratch/hilda
+module load python/3.11.9
+source $ROOT/.venv/bin/activate
+export HF_HOME=$ROOT/hf HF_HUB_OFFLINE=1 HILDA_LOOGLE_PATH=$ROOT/data/longdep_qa.jsonl
+cd $ROOT/code
+R=$ROOT/results
+nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
+
+model_for() {
+    case $1 in
+        g31) echo google/gemma-4-31B-it ;;
+        g12) echo google/gemma-4-12B-it ;;
+        *) echo "unknown model tag $1" >&2; return 1 ;;
+    esac
+}
+
+run_task() {
+    local tag=$1 model kind a b c
+    model=$(model_for "$tag") || return 1
+    IFS=: read -r kind a b c <<< "$2"
+    case $kind in
+        study)
+            python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" \
+                --out "$R/study-$tag-$a-s${b/\//of}.jsonl" ;;
+        devab)
+            if [ "$a" = loogle ]; then
+                python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 \
+                    --systems static_flat,static_hier --input-view hidden --out "$R/$tag-loogle-extractive-hidden.jsonl"
+            else
+                python -m hilda.run --model "$model" --dataset synthetic --split dev --lengths 16000,32000,64000 \
+                    --docs "${b:-1}" --systems static_flat,static_hier --input-view hidden \
+                    --out "$R/$tag-synthetic-extractive-hidden.jsonl"
+            fi ;;
+        judge)
+            python -m hilda.judge --model "$model" $R/study-*.jsonl ;;
+        *) echo "unknown task $2" >&2; return 1 ;;
+    esac
+}
+
+IFS=';' read -ra GROUP_LIST <<< "$GROUPS_SPEC"
+for group in "${GROUP_LIST[@]}"; do
+    (
+        head=${group%%=*}
+        tag=${head%%@*}
+        devices=""
+        IFS=, read -ra wanted <<< "${head##*@}"
+        for i in "${wanted[@]}"; do devices+="${devices:+,}${JOB_GPUS[$i]}"; done
+        export CUDA_VISIBLE_DEVICES=$devices
+        IFS=, read -ra tasks <<< "${group#*=}"
+        for task in "${tasks[@]}"; do
+            echo "[$tag@$devices] start $task $(date +%T)"
+            run_task "$tag" "$task" 2>&1 | sed -u "s/^/[$tag@$devices] /"
+            echo "[$tag@$devices] exit ${PIPESTATUS[0]} $task $(date +%T)"
+        done
+    ) &
+done
+wait
+echo "all groups finished $(date +%T)"

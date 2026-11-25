@@ -1,0 +1,131 @@
+"""Held-out study: static and refined maps against full attention and DA on evaluation documents.
+
+Each document's questions split into adaptation and held-out sets. A refined system answers
+the adaptation questions in order, updating its map after each from its own trajectory, then
+answers the held-out questions with the map frozen. Every other system answers only the
+held-out questions. Maps start from the same extractive entries and reset for each document.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from hilda import refine
+from hilda.chunking import chunk_document
+from hilda.data import study_split
+from hilda.engine import Engine
+from hilda.maps import ExtractiveDescriber, TextGenerator, build_map, render_flat
+from hilda.prompt import PROMPT_VERSION
+from hilda.run import DATASETS, attention_layout, completed, load_model, scored_row
+from hilda.types import SYSTEMS, Protocol
+
+DEFAULT_SYSTEMS = 'full,da,static_flat,static_hier,refined_flat,refined_hier'
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument('--model', required=True)
+    p.add_argument('--dataset', choices=DATASETS, default='loogle')
+    p.add_argument('--systems', default=DEFAULT_SYSTEMS)
+    p.add_argument('--lengths', default='16000,32000,64000')
+    p.add_argument('--docs', type=int, default=20, help='documents per length (synthetic) or in total (loogle)')
+    p.add_argument('--shard', default='0/1', help='K/N runs every Nth document starting at K')
+    p.add_argument('--split', choices=('dev', 'eval'), default='eval')
+    p.add_argument('--seed', type=int, default=0)
+    p.add_argument('--loogle-path', default=None)
+    p.add_argument('--filler', choices=('loogle', 'offline'), default='loogle')
+    p.add_argument('--input-view', choices=('open', 'hidden'), default='hidden',
+                   help='hidden: map systems read their instructions, map and question without seeing the chunks')
+    p.add_argument('--max-new-tokens', type=int, default=1024)
+    p.add_argument('--dtype', default='bfloat16')
+    p.add_argument('--device', default='auto')
+    p.add_argument('--out', default='results/study.jsonl')
+    args = p.parse_args(argv)
+    unknown = set(args.systems.split(',')) - set(SYSTEMS)
+    if unknown:
+        p.error(f'unknown systems {sorted(unknown)}; choose from {sorted(SYSTEMS)}')
+    args.paired = True
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    maps_out = out.with_suffix('.maps.jsonl')
+    done = completed(out)
+
+    model, tokenizer = load_model(args.model, args.dtype, args.device)
+
+    def encode(text):
+        return tokenizer.encode(text, add_special_tokens=False)
+
+    def count_tokens(text):
+        return len(encode(text))
+
+    systems = [SYSTEMS[name] for name in args.systems.split(',')]
+    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
+    llm = TextGenerator(model, tokenizer)
+    hide = args.input_view == 'hidden'
+    shard, n_shards = (int(x) for x in args.shard.split('/'))
+    run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
+                'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
+                **attention_layout(model)}
+
+    with out.open('a', encoding='utf-8') as sink, maps_out.open('a', encoding='utf-8') as maps_sink:
+        def write(rows):
+            sink.write(''.join(json.dumps(row) + '\n' for row in rows))
+            sink.flush()
+
+        for doc in DATASETS[args.dataset](args, count_tokens)[shard::n_shards]:
+            adapt, held, group = study_split(doc, args.seed)
+            needed = {(doc.id, q.id, s.name) for s in systems for q in ((*adapt, *held) if s.refined else held)}
+            if needed <= done:
+                continue
+            chunks = chunk_document(doc, encode)
+            base = build_map(chunks, ExtractiveDescriber(), count_tokens)
+            session = engine.open_document(doc, chunks)
+            doc_meta = {**run_meta, 'source': doc.source, 'length_bucket': doc.meta.get('bucket'),
+                        'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
+                        'n_adapt': len(adapt), 'n_heldout': len(held)}
+
+            def answer(question, system, cmap, **extra):
+                trace = session.answer(question, system, cmap, hide)
+                print(f'{doc.id} {question.id} {system.name} {extra.get("phase")}: {trace.stop_reason} '
+                      f'{trace.n_generated} tokens, {trace.wall_seconds:.1f}s', flush=True)
+                return trace, scored_row(trace, question, chunks, {**doc_meta, 'group': group.get(question.id), **extra})
+
+            for system in systems:
+                if not system.refined:
+                    for question in held:
+                        if (doc.id, question.id, system.name) not in done:
+                            cmap = base if system.protocol is Protocol.MAP else None
+                            write([answer(question, system, cmap, phase='heldout')[1]])
+                    continue
+                # the map evolves across adaptation questions, so a refined system's rows for a
+                # document are written together and a killed job redoes the whole sequence
+                if all((doc.id, q.id, system.name) in done for q in (*adapt, *held)):
+                    continue
+                state = refine.start(base)
+                tokens_before, reads_before = llm.tokens_used, llm.reads_used
+                rows = []
+                for step, question in enumerate(adapt):
+                    trace, row = answer(question, system, state.cmap, phase='adapt', adapt_step=step)
+                    refine.update(state, question, trace, chunks, llm, count_tokens)
+                    assert refine.chunk_ids(state.cmap) == [c.id for c in chunks], 'refinement lost a chunk'
+                    rows.append({**row, 'refine_tokens_after': llm.tokens_used - tokens_before})
+                rows += [answer(question, system, state.cmap, phase='heldout')[1] for question in held]
+                refine_tokens, refine_reads = llm.tokens_used - tokens_before, llm.reads_used - reads_before
+                write([{**row, 'refine_tokens_total': refine_tokens, 'refine_reads_total': refine_reads}
+                       for row in rows])
+                maps_sink.write(json.dumps(dict(
+                    doc_id=doc.id, system=system.name, model=args.model, input_view=args.input_view,
+                    refine_tokens=refine_tokens, refine_reads=refine_reads, base_map=render_flat(base), final_map=render_flat(state.cmap),
+                    scores=state.scores, misses=state.misses, updates=state.log,
+                )) + '\n')
+                maps_sink.flush()
+
+
+if __name__ == '__main__':
+    main()

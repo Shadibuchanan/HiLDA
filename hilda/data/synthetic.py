@@ -89,6 +89,15 @@ def _facts(topic: str, hops: int, names: list[str], rng: random.Random) -> tuple
     return [fact_a, fact_b], question, ans
 
 
+def _reverse_question(topic: str, hops: int, names: list[str]) -> tuple[str, str]:
+    t = TOPICS[topic]
+    unit, agent, product = t['unit'], t['agent'], t['product']
+    ent, ans = names[0], names[-1]
+    if hops == 1:
+        return f'Which {unit} is best known for its work on the {product} {ans}?', ent
+    return f'Which {unit} was led by the {agent} who later became famous for the {product} {ans}?', ent
+
+
 def make_document(
     seed: int,
     target_tokens: int,
@@ -98,8 +107,10 @@ def make_document(
     *,
     depths: Sequence[Sequence[float]] | None = None,
     two_hop_fraction: float = 0.5,
+    paired: bool = False,
 ) -> Document:
-    """Each chain contributes one question with exact evidence spans.
+    """Each chain contributes one question with exact evidence spans, or two when `paired`:
+    the second asks for the chain's first entity given its last, over the same evidence.
 
     `depths[i]` gives the requested position (fraction of the document) of each hop of
     chain i, in hop order, and fixes the hop count. Facts are inserted as their own
@@ -135,11 +146,12 @@ def make_document(
 
     offset = rng.randrange(len(TOPIC_NAMES))
     topics = [TOPIC_NAMES[(offset + i) % len(TOPIC_NAMES)] for i in range(n_chains)]
-    chains = []
+    chains, chain_names = [], []
     for topic, h in zip(topics, hops):
         names = _fresh_names(rng, h + 1, haystack)
         haystack += ' ' + ' '.join(n.lower() for n in names)
         chains.append(_facts(topic, h, names, rng))
+        chain_names.append(names)
 
     boundaries = [0]
     for p in selected:
@@ -172,17 +184,24 @@ def make_document(
 
     doc_id = f'syn-{target_tokens // 1000}k-{seed}'
     n_tokens = count(text)
-    questions, depth_meta, topic_meta, gap_meta = [], {}, {}, {}
+    questions, depth_meta, topic_meta, gap_meta, chain_meta, direction_meta = [], {}, {}, {}, {}, {}
     for ci, (facts, qtext, ans) in enumerate(chains):
-        qid = f'{doc_id}-q{ci}'
         ev = tuple(spans[(ci, hi)] for hi in range(hops[ci]))
         fracs = [round(s / len(text), 4) for s, _ in ev]
-        questions.append(Question(qid, qtext, (ans,), 'short', ev, topics[ci], hops[ci]))
-        depth_meta[qid] = fracs
-        topic_meta[qid] = topics[ci]
-        gap_meta[qid] = round(abs(fracs[0] - fracs[1]) * n_tokens) if hops[ci] == 2 else None
+        asked = [(f'{doc_id}-q{ci}', qtext, ans, 'forward')]
+        if paired:
+            asked.append((f'{doc_id}-q{ci}r', *_reverse_question(topics[ci], hops[ci], chain_names[ci]), 'reverse'))
+        for qid, question, answer, direction in asked:
+            questions.append(Question(qid, question, (answer,), 'short', ev, topics[ci], hops[ci]))
+            depth_meta[qid] = fracs
+            topic_meta[qid] = topics[ci]
+            gap_meta[qid] = round(abs(fracs[0] - fracs[1]) * n_tokens) if hops[ci] == 2 else None
+            chain_meta[qid] = ci
+            direction_meta[qid] = direction
     meta = dict(bucket=f'{round(target_tokens / 1000)}K', target_tokens=target_tokens, n_tokens=n_tokens,
                 depths=depth_meta, topics=topic_meta, hop_gap_tokens=gap_meta)
+    if paired:
+        meta.update(chains=chain_meta, directions=direction_meta)
     return Document(doc_id, doc_id, text, tuple(questions), 'synthetic', meta)
 
 
@@ -234,6 +253,7 @@ def load_synthetic(
     count_tokens: Callable[[str], int] | None = None,
     n_chains: int = 8,
     filler_path: str | None = None,
+    paired: bool = False,
 ) -> list[Document]:
     """LooGLE prose from `filler_path` (or HILDA_LOOGLE_PATH) as filler, otherwise offline filler."""
     import os
@@ -249,7 +269,7 @@ def load_synthetic(
                 filler = random.Random(doc_seed).sample(pool, len(pool))
             else:
                 filler = offline_filler(max(50, length // 100), doc_seed)
-            doc = make_document(doc_seed, length, n_chains, filler, count_tokens)
+            doc = make_document(doc_seed, length, n_chains, filler, count_tokens, paired=paired)
             doc.meta['filler'] = 'loogle' if path else 'offline'
             docs.append(doc)
     return docs
