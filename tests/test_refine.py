@@ -124,11 +124,37 @@ def test_notes_over_budget_lose_their_lowest_scored_items_first():
     keep = first_ids[-1]
     tags = json.dumps(dict(diagnosis='', item_tags={keep: 'helpful'}, cache_candidates=[]))
     more = [dict(type='ADD', section='context_roadmap', content=f'Magic Chunk {i}: ' + 'detail ' * 12) for i in range(9, 13)]
-    state.policy.client.llm = Scripted(more, distiller=tags)
+    state.policy._distiller.model = state.policy._cartographer.model = Scripted(more, distiller=tags)
     refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks)
 
     assert count(state.policy.current_map_text) <= 150
     assert keep in [item.id for item in state.policy.cmap.items()]
+
+
+def test_a_scout_reviews_with_the_document_visible_and_the_analyst_writes_the_edits():
+    chunks = make_chunks()
+    scout, analyst = Scripted(), Scripted([ADD_LOCATION])
+    state = refine.start(make_map(chunks), analyst, count, scout=scout)
+
+    record = refine.update(state, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
+
+    assert record['reviewer'] == 'scout' and 'Magic Chunk 6' in state.cmap.notes
+    assert len(scout.prompts) == 1 and scout.prompts[0].startswith('You are an expert analyst')
+    assert 'The whole document is above this message' in scout.prompts[0]
+    assert len(analyst.prompts) == 1 and analyst.prompts[0].startswith('You are a context map curator')
+    alone = Scripted([ADD_LOCATION])
+    refine.update(refine.start(make_map(chunks), alone, count), QUESTION, make_trace([2], 'x', 'nothing'), chunks)
+    assert 'The whole document is above this message' not in alone.prompts[0]
+
+
+def test_only_attempts_that_visibly_struggled_need_a_review():
+    assert not refine.needs_review(make_trace([6], 'Zozaer', TRANSCRIPT))
+    assert refine.needs_review(make_trace([6], None, 'stuck', 'max_tokens'))
+    assert refine.needs_review(make_trace([6], 'Zozaer', 'looping', 'loop'))
+    assert refine.needs_review(make_trace([1, 2, 3, 4], 'Zozaer', TRANSCRIPT))
+    fell_back = make_trace([6], 'Zozaer', TRANSCRIPT)
+    fell_back.used_global = True
+    assert refine.needs_review(fell_back)
 
 
 def test_the_reader_sees_notes_without_item_ids_or_empty_sections():

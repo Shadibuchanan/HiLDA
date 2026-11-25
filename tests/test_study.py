@@ -101,7 +101,8 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     out = tmp_path / 'study.jsonl'
     argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
             '--shard', '1/2', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
-            '--filler', 'offline', '--input-view', 'hidden', '--systems', ','.join(SYSTEMS), '--out', str(out)]
+            '--filler', 'offline', '--input-view', 'hidden', '--systems', ','.join(SYSTEMS),
+            '--scout', 'self', '--review', 'always', '--out', str(out)]
 
     main(argv)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
@@ -115,7 +116,9 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
         if SYSTEMS[name].refined:
             assert phases == ['adapt'] * 4 + ['heldout'] * 8
             assert [r['adapt_step'] for r in group[:4]] == [0, 1, 2, 3]
-            assert all('refine_tokens_total' in r for r in group)
+            assert all(r['reviewed'] for r in group[:4])
+            assert all(r['n_reviews'] == 4 and r['scout_reads_total'] > r['refine_reads_total'] > 0 for r in group)
+            assert all(r['scout_prefill_tokens'] == 0 and r['scout'] == 'self' for r in group)
         else:
             assert phases == ['heldout'] * 8
         assert {r['group'] for r in group if r['phase'] == 'heldout'} == {'revisit', 'shift'}
@@ -144,3 +147,18 @@ def test_reading_the_input_in_small_steps_gives_the_same_answers():
             expected = comparable(whole.answer(doc.questions[0], system, cmap, hide))
             engine.input_chunk_tokens = 37
             assert comparable(stepped.answer(doc.questions[0], system, cmap, hide)) == expected
+
+
+def test_asking_with_the_document_visible_counts_its_reads_and_leaves_the_cache_at_the_prefix():
+    engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
+    session = engine.open_document(doc, chunks)
+    before = comparable(session.answer(doc.questions[0], SYSTEMS['full'], None))
+    prefix_len = len(session.prefix.ids)
+
+    reply, tokens, reads = session.ask('Where is the reactor mentioned?', 5)
+
+    assert isinstance(reply, str) and session.cache.get_seq_length() == prefix_len
+    n_input = tokens - 5
+    assert 0 < n_input < 40
+    assert reads == sum(prefix_len + i for i in range(1, tokens + 1))
+    assert comparable(session.answer(doc.questions[0], SYSTEMS['full'], None)) == before

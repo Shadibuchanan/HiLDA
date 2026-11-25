@@ -20,6 +20,10 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
 IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
 # INPUT_CHUNK lowers the tokens read per forward pass, for cards with little free memory
 CHUNK_ARGS=${INPUT_CHUNK:+--input-chunk-tokens $INPUT_CHUNK}
+# STUDY_ARGS passes extra options to the study, such as "--scout self --review always", and
+# STUDY_NAME keeps differently configured studies in separate result files
+STUDY_ARGS=${STUDY_ARGS:-}
+STUDY_NAME=${STUDY_NAME:-study}
 
 model_for() {
     case $1 in
@@ -35,8 +39,8 @@ run_task() {
     IFS=: read -r kind a b c <<< "$2"
     case $kind in
         study)
-            python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" $CHUNK_ARGS \
-                --out "$R/study-$tag-$a-s${b/\//of}.jsonl" ;;
+            python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" $CHUNK_ARGS $STUDY_ARGS \
+                --out "$R/$STUDY_NAME-$tag-$a-s${b/\//of}.jsonl" ;;
         devab)
             if [ "$a" = loogle ]; then
                 python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 $CHUNK_ARGS \

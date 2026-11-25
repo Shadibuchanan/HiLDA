@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from transformers import DynamicCache
 
 from hilda.controller import CONTROLLERS, Controller
-from hilda.prompt import Prefix, build_prefix, build_suffix
+from hilda.prompt import Prefix, build_prefix, build_suffix, build_text_suffix
 from hilda.types import Chunk, ContextMap, Document, Protocol, Question, SystemSpec, Trace
 
 # how a map system reads its instructions, map and question before it answers:
@@ -115,6 +115,33 @@ class DocumentSession:
     doc: Document
     prefix: Prefix
     cache: DynamicCache
+
+    @torch.inference_mode()
+    def ask(self, text: str, max_new_tokens: int) -> tuple[str, int, int]:
+        """Greedy reply to free text with the whole document visible.
+
+        Returns the reply, the tokens processed, and the KV reads. The cache is left at the prefix.
+        """
+        engine, model = self.engine, self.engine.model
+        ids = build_text_suffix(engine.tokenizer, text)
+        out = _StreamText(engine.tokenizer)
+        reads = 0
+        try:
+            for start in range(0, len(ids), engine.input_chunk_tokens):
+                part = list(ids[start:start + engine.input_chunk_tokens])
+                before = self.cache.get_seq_length()
+                logits = forward(model, part, self.cache)
+                reads += len(part) * before + len(part) * (len(part) + 1) // 2
+            while len(out.ids) < max_new_tokens:
+                token = int(logits.argmax())
+                if token in engine.stop_ids:
+                    break
+                out.push(token)
+                reads += self.cache.get_seq_length() + 1
+                logits = forward(model, [token], self.cache)
+        finally:
+            crop_to(self.cache, len(self.prefix.ids))
+        return out.text, len(ids) + len(out.ids), reads
 
     @torch.inference_mode()
     def answer(self, question: Question, system: SystemSpec, cmap: ContextMap | None,

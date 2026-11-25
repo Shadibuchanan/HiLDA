@@ -85,6 +85,12 @@ def build_suffix(tokenizer, prefix_len: int, system: SystemSpec, cmap: ContextMa
     return Suffix(tuple(ids[cut:]), page_spans, map_tokens, points['question'] - cut)
 
 
+def build_text_suffix(tokenizer, text: str) -> tuple[int, ...]:
+    """Token ids that continue the shared prefix with free text and end the user turn."""
+    ids, points = _encode(_chat(tokenizer, PREAMBLE + _point('suffix') + text), tokenizer)
+    return tuple(ids[points['suffix']:])
+
+
 def user_message(chunks: list[Chunk], system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
     return _MARKER.sub('', _prefix_body(chunks) + _suffix_body(system, cmap, question))
 

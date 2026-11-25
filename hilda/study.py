@@ -1,9 +1,14 @@
 """Held-out study: static and refined maps against full attention and DA on evaluation documents.
 
 Each document's questions split into adaptation and held-out sets. A refined system answers
-the adaptation questions in order, updating its map after each from its own trajectory, then
-answers the held-out questions with the map frozen. Every other system answers only the
-held-out questions. Maps start from the same extractive entries and reset for each document.
+the adaptation questions in order, and PEEK's policy updates its map from the trajectories it
+reviews, then it answers the held-out questions with the map frozen. Every other system answers
+only the held-out questions. Maps start from the same extractive entries and reset per document.
+
+`--scout` picks who reviews a trajectory: `none` (the reader, from the trajectory alone), `self`
+(the reader, with the whole document visible), or a model id (a second, usually cheaper model
+with the whole document visible from its own cache). `--review trouble` reviews only attempts
+that visibly struggled, and `always` reviews every adaptation question.
 """
 from __future__ import annotations
 
@@ -37,6 +42,8 @@ def parse_args(argv=None):
     p.add_argument('--filler', choices=('loogle', 'offline'), default='loogle')
     p.add_argument('--input-view', choices=INPUT_VIEWS, default='question',
                    help='how map systems read their instructions, map and question (see hilda.engine)')
+    p.add_argument('--scout', default='none', help='none, self, or the model id that reviews trajectories')
+    p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
     p.add_argument('--max-new-tokens', type=int, default=1024)
     p.add_argument('--input-chunk-tokens', type=int, default=4096,
                    help='tokens per forward pass when reading the document and each question')
@@ -69,11 +76,17 @@ def main(argv=None):
     systems = [SYSTEMS[name] for name in args.systems.split(',')]
     engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens,
                     input_chunk_tokens=args.input_chunk_tokens)
-    llm = TextGenerator(model, tokenizer)
+    analyst, scout_engine = TextGenerator(model, tokenizer), None
+    if args.scout == 'self':
+        scout_engine = engine
+    elif args.scout != 'none':
+        scout_model, scout_tokenizer = load_model(args.scout, args.dtype, args.device)
+        scout_engine = Engine(scout_model, scout_tokenizer, input_chunk_tokens=args.input_chunk_tokens)
+        analyst = TextGenerator(scout_model, scout_tokenizer)
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
-                **attention_layout(model)}
+                'scout': args.scout, 'review': args.review, **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink, maps_out.open('a', encoding='utf-8') as maps_sink:
         def write(rows):
@@ -88,6 +101,7 @@ def main(argv=None):
             chunks = chunk_document(doc, encode)
             base = build_map(chunks, ExtractiveDescriber(), count_tokens)
             session = engine.open_document(doc, chunks)
+            scout_session = None
             doc_meta = {**run_meta, 'source': doc.source, 'length_bucket': doc.meta.get('bucket'),
                         'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
@@ -109,20 +123,35 @@ def main(argv=None):
                 # document are written together and a killed job redoes the whole sequence
                 if all((doc.id, q.id, system.name) in done for q in (*adapt, *held)):
                     continue
-                state = refine.start(base, llm, count_tokens)
-                tokens_before, reads_before = llm.tokens_used, llm.reads_used
+                scout = None
+                if scout_engine is not None:
+                    if scout_session is None:
+                        scout_session = session if scout_engine is engine else scout_engine.open_document(doc, chunks)
+                    scout = refine.Scout(scout_session)
+                state = refine.start(base, analyst, count_tokens, scout=scout)
+                tokens_before, reads_before = analyst.tokens_used, analyst.reads_used
                 rows = []
                 for step, question in enumerate(adapt):
                     trace, row = answer(question, system, state.cmap, phase='adapt', adapt_step=step)
-                    refine.update(state, question, trace, chunks)
-                    rows.append({**row, 'refine_tokens_after': llm.tokens_used - tokens_before})
+                    reviewed = args.review == 'always' or refine.needs_review(trace)
+                    if reviewed:
+                        refine.update(state, question, trace, chunks)
+                    rows.append({**row, 'reviewed': reviewed})
                 rows += [answer(question, system, state.cmap, phase='heldout')[1] for question in held]
-                refine_tokens, refine_reads = llm.tokens_used - tokens_before, llm.reads_used - reads_before
-                write([{**row, 'refine_tokens_total': refine_tokens, 'refine_reads_total': refine_reads}
-                       for row in rows])
+                # analyst reads are text-only calls; scout reads are made with the document visible,
+                # on the scout's model, after one prefill of the document unless the scout is the reader
+                cost = dict(
+                    refine_tokens_total=analyst.tokens_used - tokens_before,
+                    refine_reads_total=analyst.reads_used - reads_before,
+                    scout_tokens_total=scout.tokens_used if scout else 0,
+                    scout_reads_total=scout.reads_used if scout else 0,
+                    scout_prefill_tokens=len(scout_session.prefix.ids) if scout and scout_engine is not engine else 0,
+                    n_reviews=len(state.log),
+                )
+                write([{**row, **cost} for row in rows])
                 maps_sink.write(json.dumps(dict(
                     doc_id=doc.id, system=system.name, model=args.model, input_view=args.input_view,
-                    refine_tokens=refine_tokens, refine_reads=refine_reads, notes=state.cmap.notes,
+                    scout=args.scout, review=args.review, **cost, notes=state.cmap.notes,
                     peek_map=state.policy.current_map_text, scores=state.policy.scores, updates=state.log,
                 )) + '\n')
                 maps_sink.flush()

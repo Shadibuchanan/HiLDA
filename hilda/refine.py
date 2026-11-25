@@ -1,13 +1,17 @@
-"""Map refinement with PEEK's cache policy, driven by the model's own trajectories.
+"""Map refinement with PEEK's cache policy, driven by the reader's trajectories.
 
 PEEK (Gu et al., 2026) keeps a small sectioned context map for a recurring context. After each
 question its Distiller reviews the trajectory, its Cartographer adds, replaces and deletes map
 items under a token budget, and its Evictor drops the lowest-scored items. This module runs
-that policy unchanged with the frozen model as the language model. Two things are adapted: the
-prompts describe a reader that opens numbered chunks with attention tags, and the trajectory
-lists every sentence the reader copied word for word with the chunk it came from. No gold
-answer is consulted, and the chunk directory itself is never edited, so every chunk stays
-reachable.
+that policy unchanged with a frozen model as the language model. Three things are adapted:
+
+- The prompts describe a reader that opens numbered chunks with attention tags.
+- The trajectory lists every sentence the reader copied word for word with its chunk.
+- The Distiller can be a scout: a (usually cheaper) model that reviews the trajectory with the
+  whole document visible from its own cache, so it can see where the reader went wrong.
+
+No gold answer is consulted, and the chunk directory itself is never edited, so every chunk
+stays reachable.
 """
 from __future__ import annotations
 
@@ -26,8 +30,15 @@ TRANSCRIPT_CHARS = 6000
 MIN_QUOTE_WORDS = 6
 MAX_QUOTE_WORDS = 45
 MAX_QUOTES = 8
+# opening more chunks than this for one question means the map did not point the reader anywhere
+TARGETED_CHUNKS = 3
 
 PROMPTS = Path(__file__).resolve().parent / 'prompts'
+SCOUT_NOTE = """## What you can see
+
+The whole document is above this message, split into the same numbered magic chunks the reader works with. Use it. Find where the evidence for the question actually is, compare that with the chunks the reader opened, and say in your diagnosis where the reader went wrong. Your cache candidates should record what the reader needed to know to go straight to the right place: which Magic Chunk holds which named entities, facts, or topics. Check every location against the document before you propose it.
+
+"""
 _SENTENCE = re.compile(r'\n+|(?<=[.!?])\s+')
 _TAG = re.compile(r'<[^<>\n]{1,80}>')
 _ITEM = re.compile(r'^\[[^\]]+\]\s*(.*)$')
@@ -40,18 +51,33 @@ class TextModel(Protocol):
     def __call__(self, prompt: str, max_new_tokens: int) -> str: ...
 
 
-class _Client:
-    """PEEK's language-model interface over the frozen model; the next call's length is set by the caller."""
+class Scout:
+    """A model answering free text with a whole document visible from its own cache."""
 
-    def __init__(self, llm: TextModel):
-        self.llm = llm
-        self.max_new_tokens = DISTILLER_TOKENS
+    def __init__(self, session):
+        self.session = session
+        self.tokens_used = 0
+        self.reads_used = 0
+
+    def __call__(self, prompt: str, max_new_tokens: int) -> str:
+        reply, tokens, reads = self.session.ask(prompt, max_new_tokens)
+        self.tokens_used += tokens
+        self.reads_used += reads
+        return reply
+
+
+class _Client:
+    """PEEK's language-model interface; each role sets which model answers and for how long."""
+
+    def __init__(self):
+        self.model: TextModel | None = None
+        self.max_new_tokens = 0
         self._last = 0
 
     def completion(self, messages) -> str:
-        before = self.llm.tokens_used
-        reply = self.llm(messages[-1]['content'], self.max_new_tokens)
-        self._last = self.llm.tokens_used - before
+        before = self.model.tokens_used
+        reply = self.model(messages[-1]['content'], self.max_new_tokens)
+        self._last = self.model.tokens_used - before
         return reply
 
     def last_usage(self):
@@ -60,21 +86,13 @@ class _Client:
         return Usage(input_tokens=self._last)
 
 
-class _Distiller:
-    def __init__(self, inner, client: _Client):
-        self.inner, self.client = inner, client
+class _Role:
+    def __init__(self, inner, client: _Client, model: TextModel, limit_name: str):
+        self.inner, self.client, self.model, self.limit_name = inner, client, model, limit_name
 
     def __call__(self, *args, **kwargs):
-        self.client.max_new_tokens = DISTILLER_TOKENS
-        return self.inner(*args, **kwargs)
-
-
-class _Cartographer:
-    def __init__(self, inner, client: _Client):
-        self.inner, self.client = inner, client
-
-    def __call__(self, *args, **kwargs):
-        self.client.max_new_tokens = CARTOGRAPHER_TOKENS
+        self.client.model = self.model
+        self.client.max_new_tokens = globals()[self.limit_name]
         return self.inner(*args, **kwargs)
 
 
@@ -82,6 +100,7 @@ class _Cartographer:
 class RefinedMap:
     base: ContextMap
     policy: object
+    reviewer: str
     log: list[dict] = field(default_factory=list)
 
     @property
@@ -90,17 +109,32 @@ class RefinedMap:
         return replace(self.base, notes=reader_notes(self.policy.current_map_text))
 
 
-def start(base: ContextMap, llm: TextModel, count_tokens: CountTokens, budget: int = NOTES_BUDGET) -> RefinedMap:
+def start(base: ContextMap, analyst: TextModel, count_tokens: CountTokens, budget: int = NOTES_BUDGET,
+          scout: TextModel | None = None) -> RefinedMap:
+    """`analyst` writes the map edits from text alone. `scout`, when given, reviews each trajectory
+    with the document visible; otherwise the analyst reviews it from the trajectory alone."""
     from peek.core.cartographer import Cartographer
     from peek.core.distiller import Distiller
     from peek.core.policy import CachePolicy
 
-    client = _Client(llm)
+    client = _Client()
+    distiller_prompt = (PROMPTS / 'distiller.txt').read_text(encoding='utf-8')
+    if scout is not None:
+        assert distiller_prompt.count('## Your Task\n') == 1
+        distiller_prompt = distiller_prompt.replace('## Your Task\n', SCOUT_NOTE + '## Your Task\n')
     policy = CachePolicy(client=client, token_budget=budget, token_counter=count_tokens)
-    policy._distiller = _Distiller(Distiller(client, prompt=(PROMPTS / 'distiller.txt').read_text(encoding='utf-8')), client)
-    policy._cartographer = _Cartographer(
-        Cartographer(client, prompt=(PROMPTS / 'cartographer.txt').read_text(encoding='utf-8')), client)
-    return RefinedMap(base, policy)
+    policy._distiller = _Role(Distiller(client, prompt=distiller_prompt), client, scout or analyst, 'DISTILLER_TOKENS')
+    policy._cartographer = _Role(
+        Cartographer(client, prompt=(PROMPTS / 'cartographer.txt').read_text(encoding='utf-8')),
+        client, analyst, 'CARTOGRAPHER_TOKENS')
+    return RefinedMap(base, policy, 'scout' if scout is not None else 'analyst')
+
+
+def needs_review(trace: Trace) -> bool:
+    """True when the attempt shows, without any gold answer, that the map did not guide the reader."""
+    answered = bool(trace.answer and trace.answer.strip())
+    return (not answered or trace.stop_reason in ('loop', 'max_tokens') or trace.used_global
+            or len(trace.focused_chunks) > TARGETED_CHUNKS)
 
 
 def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence[Chunk]) -> dict:
@@ -108,11 +142,12 @@ def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence
     quotes = copied_sentences(trace.response, chunks)
     result = state.policy.update(trajectory=trajectory(question, trace, quotes), question=question.text.strip())
     record = dict(
-        question_id=question.id, opened=list(trace.focused_chunks), used_global=trace.used_global,
-        answered=bool(trace.answer and trace.answer.strip()), quotes=[[c, q] for c, q in quotes],
-        diagnosis=result.distiller.diagnosis, candidates=len(result.distiller.cache_candidates),
-        item_tags=result.distiller.item_tags, operations=result.operations_applied,
-        cartographer=result.cartographer_raw, notes=reader_notes(result.map_text),
+        question_id=question.id, reviewer=state.reviewer, opened=list(trace.focused_chunks),
+        used_global=trace.used_global, answered=bool(trace.answer and trace.answer.strip()),
+        quotes=[[c, q] for c, q in quotes], diagnosis=result.distiller.diagnosis,
+        candidates=result.distiller.cache_candidates, item_tags=result.distiller.item_tags,
+        operations=result.operations_applied, cartographer=result.cartographer_raw,
+        notes=reader_notes(result.map_text),
     )
     state.log.append(record)
     return record
