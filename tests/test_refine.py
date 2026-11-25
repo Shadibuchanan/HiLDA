@@ -170,3 +170,22 @@ def test_a_phrase_that_leads_to_two_chunks_keeps_both_with_the_higher_scored_fir
 
     assert state.scores == {6: 1, 11: 2}
     assert state.cmap.shortcuts == ('Zozaer symphony: Magic Chunks 11, 6',)
+
+
+def test_replies_wrapped_in_markdown_are_still_read():
+    chunks = make_chunks()
+    verdicts, terms = refine.parse_distiller(
+        '**Chunk 2:** unhelpful - about another ensemble\n'
+        '* **Chunk 6**: Helpful – names the symphony\n'
+        '**Terms:** Quarmemen; `Zozaer`',
+        (2, 6))
+    assert verdicts == {2: ('unhelpful', 'about another ensemble'), 6: ('helpful', 'names the symphony')}
+    assert terms == ('Quarmemen', 'Zozaer')
+
+    entry, shortcut = refine.parse_cartographer(
+        '**Description:** ensemble Quarmemen and the symphony Zozaer\n'
+        '**Aliases:** Quarmemen; **Zozaer**\n'
+        '**Shortcut:** "Quarmemen symphony".',
+        MapEntry(6, 'old', ()), chunks[5], ())
+    assert entry == MapEntry(6, 'ensemble Quarmemen and the symphony Zozaer', ('Quarmemen', 'Zozaer'))
+    assert shortcut == 'Quarmemen symphony'

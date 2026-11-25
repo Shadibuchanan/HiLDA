@@ -112,7 +112,9 @@ Description: <updated description>
 Aliases: <names or key terms that appear in this chunk, separated by semicolons>
 Shortcut: <a short phrase naming what to look up in this chunk, or none>"""
 
-_VERDICT = re.compile(r'^\W*(?:magic\s+)?chunk\s+(\d+)\s*:\s*(helpful|unhelpful)\b\W*(.*)$', re.I | re.M)
+# models often wrap the label in markdown, as in '**Chunk 6:** helpful - ...'
+_VERDICT = re.compile(r'^\W*(?:magic\s+)?chunk\s+(\d+)\W*(helpful|unhelpful)\b\W*(.*)$', re.I | re.M)
+_MARKUP = ' *`"'
 
 
 def start(cmap: ContextMap) -> RefinedMap:
@@ -197,7 +199,7 @@ def parse_distiller(reply: str, judged: Sequence[int]) -> tuple[dict[int, tuple[
     for number, verdict, note in _VERDICT.findall(reply):
         chunk_id = int(number)
         if chunk_id in judged and chunk_id not in verdicts:
-            verdicts[chunk_id] = (verdict.lower(), ' '.join(note.split()))
+            verdicts[chunk_id] = (verdict.lower(), ' '.join(note.split()).strip(_MARKUP))
     terms = tuple(dict.fromkeys(t for t in _split(reply_field(reply, 'Terms')) if len(t) <= MAX_ALIAS_CHARS))
     return verdicts, terms[:4]
 
@@ -205,7 +207,8 @@ def parse_distiller(reply: str, judged: Sequence[int]) -> tuple[dict[int, tuple[
 def parse_cartographer(reply: str, entry: MapEntry, chunk: Chunk,
                        terms: Sequence[str]) -> tuple[MapEntry, str | None]:
     """The updated entry and an optional shortcut phrase. Aliases must occur in the chunk's own text."""
-    description = _cap_words(reply_field(reply, 'Description') or '', MAX_DESCRIPTION_WORDS) or entry.description
+    description = _cap_words((reply_field(reply, 'Description') or '').strip(_MARKUP), MAX_DESCRIPTION_WORDS)
+    description = description or entry.description
     text = chunk.text.lower()
     proposed = (*_split(reply_field(reply, 'Aliases')), *terms)
     aliases = list(entry.aliases)
@@ -214,7 +217,7 @@ def parse_cartographer(reply: str, entry: MapEntry, chunk: Chunk,
         if alias.lower() not in known and len(alias) <= MAX_ALIAS_CHARS and alias.lower() in text:
             aliases.append(alias)
             known.add(alias.lower())
-    shortcut = first_line(reply_field(reply, 'Shortcut') or '').strip(' .')
+    shortcut = first_line(reply_field(reply, 'Shortcut') or '').strip(_MARKUP + '.')
     if shortcut.lower() in ('', 'none', '(none)') or len(shortcut.split()) > MAX_SHORTCUT_WORDS:
         shortcut = None
     return MapEntry(entry.chunk_id, description, tuple(aliases[-MAX_ALIASES:])), shortcut
@@ -323,7 +326,8 @@ def _cap_words(text: str, k: int) -> str:
 
 
 def _split(value: str | None) -> list[str]:
-    return [part.strip() for part in (value or '').split(';') if part.strip() and part.strip().lower() not in ('none', '(none)')]
+    parts = (part.strip(_MARKUP) for part in (value or '').split(';'))
+    return [part for part in parts if part and part.lower() not in ('none', '(none)')]
 
 
 def _listing(ids: Sequence[int]) -> str:
