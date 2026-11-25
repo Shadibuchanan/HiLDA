@@ -43,16 +43,19 @@ def make_trace(opened, answer, response, stop_reason='answer'):
 class Scripted:
     """Stands in for the model: one reply for the Distiller prompt, one for the Cartographer prompt."""
 
-    def __init__(self, operations=(), distiller=None, cartographer=None):
+    def __init__(self, operations=(), distiller=None, cartographer=None, located='NONE'):
         self.distiller = distiller or json.dumps(dict(diagnosis='found it', item_tags={}, cache_candidates=[
             dict(section='context_roadmap', value='where the ensemble is', transferability='x', rationale='y')]))
         self.cartographer = cartographer or json.dumps(dict(reasoning='keep locations', operations=list(operations)))
+        self.located = located
         self.prompts = []
         self.tokens_used = 0
 
     def __call__(self, prompt, max_new_tokens):
         self.prompts.append(prompt)
         self.tokens_used += count(prompt)
+        if prompt.startswith('A reader tried'):
+            return self.located
         return self.distiller if prompt.startswith('You are an expert analyst') else self.cartographer
 
 
@@ -124,27 +127,36 @@ def test_notes_over_budget_lose_their_lowest_scored_items_first():
     keep = first_ids[-1]
     tags = json.dumps(dict(diagnosis='', item_tags={keep: 'helpful'}, cache_candidates=[]))
     more = [dict(type='ADD', section='context_roadmap', content=f'Magic Chunk {i}: ' + 'detail ' * 12) for i in range(9, 13)]
-    state.policy._distiller.model = state.policy._cartographer.model = Scripted(more, distiller=tags)
+    state.policy.client.model = Scripted(more, distiller=tags)
     refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks)
 
     assert count(state.policy.current_map_text) <= 150
     assert keep in [item.id for item in state.policy.cmap.items()]
 
 
-def test_a_scout_reviews_with_the_document_visible_and_the_analyst_writes_the_edits():
+def test_a_scout_locates_the_evidence_and_only_verified_sentences_reach_the_distiller():
     chunks = make_chunks()
-    scout, analyst = Scripted(), Scripted([ADD_LOCATION])
+    scout = Scripted(located=f'Magic Chunk 2: "{FACT}"\n**Magic Chunk 4**: "The ensemble never existed in this document at all."\n'
+                             f'Magic Chunk 3: "{SHARED}"')
+    analyst = Scripted([ADD_LOCATION])
     state = refine.start(make_map(chunks), analyst, count, scout=scout)
 
     record = refine.update(state, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
 
-    assert record['reviewer'] == 'scout' and 'Magic Chunk 6' in state.cmap.notes
-    assert len(scout.prompts) == 1 and scout.prompts[0].startswith('You are an expert analyst')
-    assert 'The whole document is above this message' in scout.prompts[0]
-    assert len(analyst.prompts) == 1 and analyst.prompts[0].startswith('You are a context map curator')
+    assert record['located'] == [[6, FACT], [3, SHARED]]
+    assert len(scout.prompts) == 1 and scout.prompts[0].startswith('A reader tried')
+    assert 'It did not finish (stopped by max_tokens).' in scout.prompts[0] and len(scout.prompts[0].split()) < 120
+    distiller_prompt, cartographer_prompt = analyst.prompts
+    assert distiller_prompt.startswith('You are an expert analyst') and '## Verified evidence' in distiller_prompt
+    assert f'- Magic Chunk 6: "{FACT}" (the reader did not open this chunk)' in distiller_prompt
+    assert 'never existed' not in distiller_prompt
+    assert cartographer_prompt.startswith('You are a context map curator')
+    assert 'Magic Chunk 6' in state.cmap.notes
+
     alone = Scripted([ADD_LOCATION])
-    refine.update(refine.start(make_map(chunks), alone, count), QUESTION, make_trace([2], 'x', 'nothing'), chunks)
-    assert 'The whole document is above this message' not in alone.prompts[0]
+    record = refine.update(refine.start(make_map(chunks), alone, count), QUESTION, make_trace([2], 'x', 'nothing'), chunks)
+    assert record['located'] is None and 'Verified evidence' not in alone.prompts[0]
+    assert 'located by a reviewer' not in alone.prompts[0]
 
 
 def test_only_attempts_that_visibly_struggled_need_a_review():
@@ -163,3 +175,5 @@ def test_the_reader_sees_notes_without_item_ids_or_empty_sections():
     assert refine.reader_notes(peek_map) == ('Context roadmap:\n- Magic Chunk 3: the flood\n'
                                              'Reusable results:\n- Two mayors served in total')
     assert refine.reader_notes('## CONTEXT ROADMAP\n(Index)\n') == ''
+    echoed = '## CONTEXT ROADMAP\n[cr-00003] [cr-00001] Magic Chunk 3: the flood\n[cr-00004] magic chunk 3: The Flood\n'
+    assert refine.reader_notes(echoed) == 'Context roadmap:\n- Magic Chunk 3: the flood'

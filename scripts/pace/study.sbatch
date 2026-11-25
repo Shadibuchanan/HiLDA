@@ -14,4 +14,4 @@ for _ in $(seq 1 360); do
     sleep 30
 done
 [ -f $ROOT/STUDY_READY ] || { echo "code was never marked ready"; exit 1; }
-exec bash $ROOT/code/scripts/pace/study_job.sh
+exec bash "${CODE_DIR:-$ROOT/code}/scripts/pace/study_job.sh"

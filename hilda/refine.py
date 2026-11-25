@@ -7,8 +7,11 @@ that policy unchanged with a frozen model as the language model. Three things ar
 
 - The prompts describe a reader that opens numbered chunks with attention tags.
 - The trajectory lists every sentence the reader copied word for word with its chunk.
-- The Distiller can be a scout: a (usually cheaper) model that reviews the trajectory with the
-  whole document visible from its own cache, so it can see where the reader went wrong.
+- A scout can locate the evidence first. It sees the whole document from its own cache and is
+  asked only to copy the sentences that answer the question, with their chunk numbers. Every
+  sentence is checked against the chunk text before it is added to the trajectory, so the
+  Distiller can see where the reader went wrong. Keeping this step short keeps it cheap: the
+  long PEEK prompts are read without the document.
 
 No gold answer is consulted, and the chunk directory itself is never edited, so every chunk
 stays reachable.
@@ -26,22 +29,33 @@ from hilda.types import Chunk, ContextMap, Question, Trace
 NOTES_BUDGET = 1024
 DISTILLER_TOKENS = 700
 CARTOGRAPHER_TOKENS = 500
+LOCATE_TOKENS = 160
 TRANSCRIPT_CHARS = 6000
 MIN_QUOTE_WORDS = 6
 MAX_QUOTE_WORDS = 45
 MAX_QUOTES = 8
+MAX_LOCATED = 3
 # opening more chunks than this for one question means the map did not point the reader anywhere
 TARGETED_CHUNKS = 3
 
 PROMPTS = Path(__file__).resolve().parent / 'prompts'
-SCOUT_NOTE = """## What you can see
+LOCATE_PROMPT = """A reader tried to answer the question below about the document above. {outcome} It opened these magic chunks: {opened}.
 
-The whole document is above this message, split into the same numbered magic chunks the reader works with. Use it. Find where the evidence for the question actually is, compare that with the chunks the reader opened, and say in your diagnosis where the reader went wrong. Your cache candidates should record what the reader needed to know to go straight to the right place: which Magic Chunk holds which named entities, facts, or topics. Check every location against the document before you propose it.
+Question:
+{question}
+
+Find the sentences in the document that answer the question. Copy each one word for word, one per line, in this format:
+Magic Chunk <number>: "<sentence>"
+Give at most three lines. If the document does not answer the question, reply NONE."""
+EVIDENCE_NOTE = """## Verified evidence
+
+The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened, say in your diagnosis where the reader went wrong, and make sure your cache candidates record which Magic Chunk holds which named entities, facts, or topics.
 
 """
 _SENTENCE = re.compile(r'\n+|(?<=[.!?])\s+')
 _TAG = re.compile(r'<[^<>\n]{1,80}>')
-_ITEM = re.compile(r'^\[[^\]]+\]\s*(.*)$')
+_ITEM = re.compile(r'^(?:\[[^\]]+\]\s*)+(.*)$')
+_LOCATED = re.compile(r'^\W*(?:magic\s+)?chunk\s+(\d+)\W+(.+)$', re.I | re.M)
 _TRIM = ' \t-*"\'`>'
 
 
@@ -67,10 +81,10 @@ class Scout:
 
 
 class _Client:
-    """PEEK's language-model interface; each role sets which model answers and for how long."""
+    """PEEK's language-model interface over one text model; each role sets its reply length."""
 
-    def __init__(self):
-        self.model: TextModel | None = None
+    def __init__(self, model: TextModel):
+        self.model = model
         self.max_new_tokens = 0
         self._last = 0
 
@@ -87,11 +101,10 @@ class _Client:
 
 
 class _Role:
-    def __init__(self, inner, client: _Client, model: TextModel, limit_name: str):
-        self.inner, self.client, self.model, self.limit_name = inner, client, model, limit_name
+    def __init__(self, inner, client: _Client, limit_name: str):
+        self.inner, self.client, self.limit_name = inner, client, limit_name
 
     def __call__(self, *args, **kwargs):
-        self.client.model = self.model
         self.client.max_new_tokens = globals()[self.limit_name]
         return self.inner(*args, **kwargs)
 
@@ -100,7 +113,7 @@ class _Role:
 class RefinedMap:
     base: ContextMap
     policy: object
-    reviewer: str
+    scout: TextModel | None
     log: list[dict] = field(default_factory=list)
 
     @property
@@ -111,23 +124,23 @@ class RefinedMap:
 
 def start(base: ContextMap, analyst: TextModel, count_tokens: CountTokens, budget: int = NOTES_BUDGET,
           scout: TextModel | None = None) -> RefinedMap:
-    """`analyst` writes the map edits from text alone. `scout`, when given, reviews each trajectory
-    with the document visible; otherwise the analyst reviews it from the trajectory alone."""
+    """`analyst` runs PEEK's Distiller and Cartographer from text alone. `scout`, when given, first
+    locates the evidence for each reviewed question with the whole document visible."""
     from peek.core.cartographer import Cartographer
     from peek.core.distiller import Distiller
     from peek.core.policy import CachePolicy
 
-    client = _Client()
+    client = _Client(analyst)
     distiller_prompt = (PROMPTS / 'distiller.txt').read_text(encoding='utf-8')
     if scout is not None:
         assert distiller_prompt.count('## Your Task\n') == 1
-        distiller_prompt = distiller_prompt.replace('## Your Task\n', SCOUT_NOTE + '## Your Task\n')
+        distiller_prompt = distiller_prompt.replace('## Your Task\n', EVIDENCE_NOTE + '## Your Task\n')
     policy = CachePolicy(client=client, token_budget=budget, token_counter=count_tokens)
-    policy._distiller = _Role(Distiller(client, prompt=distiller_prompt), client, scout or analyst, 'DISTILLER_TOKENS')
+    policy._distiller = _Role(Distiller(client, prompt=distiller_prompt), client, 'DISTILLER_TOKENS')
     policy._cartographer = _Role(
         Cartographer(client, prompt=(PROMPTS / 'cartographer.txt').read_text(encoding='utf-8')),
-        client, analyst, 'CARTOGRAPHER_TOKENS')
-    return RefinedMap(base, policy, 'scout' if scout is not None else 'analyst')
+        client, 'CARTOGRAPHER_TOKENS')
+    return RefinedMap(base, policy, scout)
 
 
 def needs_review(trace: Trace) -> bool:
@@ -140,17 +153,43 @@ def needs_review(trace: Trace) -> bool:
 def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence[Chunk]) -> dict:
     """One PEEK step after an adaptation question. Returns the record added to state.log."""
     quotes = copied_sentences(trace.response, chunks)
-    result = state.policy.update(trajectory=trajectory(question, trace, quotes), question=question.text.strip())
+    located = locate(state.scout, question, trace, chunks) if state.scout is not None else None
+    result = state.policy.update(trajectory=trajectory(question, trace, quotes, located),
+                                 question=question.text.strip())
     record = dict(
-        question_id=question.id, reviewer=state.reviewer, opened=list(trace.focused_chunks),
-        used_global=trace.used_global, answered=bool(trace.answer and trace.answer.strip()),
-        quotes=[[c, q] for c, q in quotes], diagnosis=result.distiller.diagnosis,
-        candidates=result.distiller.cache_candidates, item_tags=result.distiller.item_tags,
-        operations=result.operations_applied, cartographer=result.cartographer_raw,
-        notes=reader_notes(result.map_text),
+        question_id=question.id, opened=list(trace.focused_chunks), used_global=trace.used_global,
+        answered=bool(trace.answer and trace.answer.strip()), quotes=[[c, q] for c, q in quotes],
+        located=None if located is None else [[c, q] for c, q in located],
+        diagnosis=result.distiller.diagnosis, candidates=result.distiller.cache_candidates,
+        item_tags=result.distiller.item_tags, operations=result.operations_applied,
+        cartographer=result.cartographer_raw, notes=reader_notes(result.map_text),
     )
     state.log.append(record)
     return record
+
+
+def locate(scout: TextModel, question: Question, trace: Trace, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
+    """Evidence the scout copied for the question, kept only where the sentence is in the chunk text.
+
+    A sentence listed under the wrong chunk is moved to the one chunk that contains it, and a
+    sentence found in no chunk, or in several, is dropped.
+    """
+    answered = bool(trace.answer and trace.answer.strip())
+    reply = scout(LOCATE_PROMPT.format(
+        outcome='It answered.' if answered else f'It did not finish (stopped by {trace.stop_reason}).',
+        opened=_listing(trace.focused_chunks), question=question.text.strip(),
+    ), LOCATE_TOKENS)
+    texts = {c.id: ' '.join(c.text.split()) for c in chunks}
+    found: list[tuple[int, str]] = []
+    for number, rest in _LOCATED.findall(reply):
+        sentence = ' '.join(rest.split()).strip(_TRIM)
+        if len(sentence.split()) < MIN_QUOTE_WORDS:
+            continue
+        holders = [chunk_id for chunk_id, text in texts.items() if sentence in text]
+        chunk_id = int(number) if int(number) in holders else holders[0] if len(holders) == 1 else None
+        if chunk_id is not None and (chunk_id, sentence) not in found:
+            found.append((chunk_id, sentence))
+    return found[:MAX_LOCATED]
 
 
 def copied_sentences(transcript: str, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
@@ -169,11 +208,12 @@ def copied_sentences(transcript: str, chunks: Sequence[Chunk]) -> list[tuple[int
     return found[:MAX_QUOTES]
 
 
-def trajectory(question: Question, trace: Trace, quotes: Sequence[tuple[int, str]]) -> str:
+def trajectory(question: Question, trace: Trace, quotes: Sequence[tuple[int, str]],
+               located: Sequence[tuple[int, str]] | None = None) -> str:
     answer = trace.answer.strip() if trace.answer and trace.answer.strip() else None
     ending = f'Final answer: {answer}' if answer else f'No final answer (stopped by {trace.stop_reason})'
     copied = '\n'.join(f'  - Magic Chunk {c}: "{q}"' for c, q in quotes) or '  (none)'
-    return f"""Question:
+    text = f"""Question:
 {question.text.strip()}
 
 Reader's transcript:
@@ -186,17 +226,30 @@ Navigation facts:
 - {ending}
 - Sentences the reader copied word for word, with the Magic Chunk each came from:
 {copied}"""
+    if located is not None:
+        opened = set(trace.focused_chunks)
+        lines = '\n'.join(
+            f'  - Magic Chunk {c}: "{q}" ({"the reader opened this chunk" if c in opened else "the reader did not open this chunk"})'
+            for c, q in located
+        ) or '  (the reviewer found no sentence that answers the question)'
+        text += f'\n- Evidence for this question located by a reviewer who can see the whole document:\n{lines}'
+    return text
 
 
 def reader_notes(map_text: str) -> str:
-    """PEEK's map as the reader sees it: sections that hold items, without item ids or placeholders."""
+    """PEEK's map as the reader sees it: sections that hold items, without item ids, placeholders
+    or repeated lines."""
     sections: list[tuple[str, list[str]]] = []
+    seen = set()
     for line in map_text.splitlines():
         stripped = line.strip()
         if stripped.startswith('##'):
             sections.append((stripped.lstrip('#').strip().capitalize(), []))
         elif sections and (match := _ITEM.match(stripped)):
-            sections[-1][1].append(f'- {match.group(1).strip()}')
+            item = match.group(1).strip()
+            if item and item.lower() not in seen:
+                seen.add(item.lower())
+                sections[-1][1].append(f'- {item}')
     return '\n'.join(f'{title}:\n' + '\n'.join(items) for title, items in sections if items)
 
 

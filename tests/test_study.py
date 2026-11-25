@@ -94,6 +94,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
 
     monkeypatch.setattr(refine, 'DISTILLER_TOKENS', 4)
     monkeypatch.setattr(refine, 'CARTOGRAPHER_TOKENS', 4)
+    monkeypatch.setattr(refine, 'LOCATE_TOKENS', 4)
     tok = tokenizer(SMOL)
     model_dir = tmp_path / 'tiny'
     tiny_llama(len(tok)).save_pretrained(model_dir)
@@ -121,7 +122,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
         else:
             assert phases == ['heldout'] * 8
         if SYSTEMS[base_name].refined:
-            assert all(r['n_reviews'] == 4 and r['scout_reads_total'] > r['refine_reads_total'] > 0 for r in group)
+            assert all(r['n_reviews'] == 4 and r['scout_reads_total'] > 0 and r['refine_reads_total'] > 0 for r in group)
             assert all(r['scout_prefill_tokens'] == 0 and r['scout'] == 'self' for r in group)
         assert {r['group'] for r in group if r['phase'] == 'heldout'} == {'revisit', 'shift'}
         assert all(r['input_view'] == (view or 'question') and r['split'] == 'eval' for r in group)

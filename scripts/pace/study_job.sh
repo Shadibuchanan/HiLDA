@@ -14,7 +14,8 @@ ROOT=~/scratch/hilda
 module load python/3.11.9
 source $ROOT/.venv/bin/activate
 export HF_HOME=$ROOT/hf HF_HUB_OFFLINE=1 HILDA_LOOGLE_PATH=$ROOT/data/longdep_qa.jsonl
-cd $ROOT/code
+# CODE_DIR runs a job from another checkout, so queued jobs keep the code they were planned with
+cd "${CODE_DIR:-$ROOT/code}"
 R=$ROOT/results
 nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
 IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
@@ -22,8 +23,10 @@ IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
 CHUNK_ARGS=${INPUT_CHUNK:+--input-chunk-tokens $INPUT_CHUNK}
 # STUDY_ARGS passes extra options to the study, such as "--scout self --review always", and
 # STUDY_NAME keeps differently configured studies in separate result files
+# SEED_FROM names an earlier study whose rows for systems without refinement are copied in first
 STUDY_ARGS=${STUDY_ARGS:-}
 STUDY_NAME=${STUDY_NAME:-study}
+SEED_FROM=${SEED_FROM:-}
 
 model_for() {
     case $1 in
@@ -39,8 +42,12 @@ run_task() {
     IFS=: read -r kind a b c <<< "$2"
     case $kind in
         study)
+            local shard=$tag-$a-s${b/\//of}
+            if [ -n "$SEED_FROM" ]; then
+                python scripts/pace/seed_rows.py "$R/$SEED_FROM-$shard.jsonl" "$R/$STUDY_NAME-$shard.jsonl"
+            fi
             python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" $CHUNK_ARGS $STUDY_ARGS \
-                --out "$R/$STUDY_NAME-$tag-$a-s${b/\//of}.jsonl" ;;
+                --out "$R/$STUDY_NAME-$shard.jsonl" ;;
         devab)
             if [ "$a" = loogle ]; then
                 python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 $CHUNK_ARGS \
