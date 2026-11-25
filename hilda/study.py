@@ -42,8 +42,11 @@ def parse_args(argv=None):
     p.add_argument('--filler', choices=('loogle', 'offline'), default='loogle')
     p.add_argument('--input-view', choices=INPUT_VIEWS, default='question',
                    help='how map systems read their instructions, map and question (see hilda.engine)')
-    p.add_argument('--scout', default='none', help='none, self, or the model id that reviews trajectories')
+    p.add_argument('--scout', default='self', help='self, a model id, or none: who reviews trajectories')
     p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
+    p.add_argument('--frozen-views', default='hidden',
+                   help='extra input views, comma separated, under which map systems answer the held-out '
+                        'questions again; refined maps are frozen by then')
     p.add_argument('--max-new-tokens', type=int, default=1024)
     p.add_argument('--input-chunk-tokens', type=int, default=4096,
                    help='tokens per forward pass when reading the document and each question')
@@ -54,6 +57,9 @@ def parse_args(argv=None):
     unknown = set(args.systems.split(',')) - set(SYSTEMS)
     if unknown:
         p.error(f'unknown systems {sorted(unknown)}; choose from {sorted(SYSTEMS)}')
+    args.extra_views = [v for v in args.frozen_views.split(',') if v and v != args.input_view]
+    if set(args.extra_views) - set(INPUT_VIEWS):
+        p.error(f'unknown input views in --frozen-views; choose from {INPUT_VIEWS}')
     args.paired = True
     return args
 
@@ -96,6 +102,8 @@ def main(argv=None):
         for doc in DATASETS[args.dataset](args, count_tokens)[shard::n_shards]:
             adapt, held, group = study_split(doc, args.seed)
             needed = {(doc.id, q.id, s.name) for s in systems for q in ((*adapt, *held) if s.refined else held)}
+            needed |= {(doc.id, q.id, f'{s.name}@{view}') for s in systems if s.protocol is Protocol.MAP
+                       for view in args.extra_views for q in held}
             if needed <= done:
                 continue
             chunks = chunk_document(doc, encode)
@@ -106,18 +114,24 @@ def main(argv=None):
                         'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
 
-            def answer(question, system, cmap, **extra):
-                trace = session.answer(question, system, cmap, args.input_view)
-                print(f'{doc.id} {question.id} {system.name} {extra.get("phase")}: {trace.stop_reason} '
+            def answer(question, system, cmap, view=None, **extra):
+                # a row answered under an extra view is its own system, named like static_flat@hidden
+                view = view or args.input_view
+                name = system.name if view == args.input_view else f'{system.name}@{view}'
+                trace = session.answer(question, system, cmap, view)
+                print(f'{doc.id} {question.id} {name} {extra.get("phase")}: {trace.stop_reason} '
                       f'{trace.n_generated} tokens, {trace.wall_seconds:.1f}s', flush=True)
-                return trace, scored_row(trace, question, chunks, {**doc_meta, 'group': group.get(question.id), **extra})
+                row = scored_row(trace, question, chunks, {**doc_meta, 'group': group.get(question.id), **extra})
+                return trace, {**row, 'system': name, 'input_view': view}
 
             for system in systems:
                 if not system.refined:
-                    for question in held:
-                        if (doc.id, question.id, system.name) not in done:
-                            cmap = base if system.protocol is Protocol.MAP else None
-                            write([answer(question, system, cmap, phase='heldout')[1]])
+                    cmap = base if system.protocol is Protocol.MAP else None
+                    for view in (args.input_view, *(args.extra_views if cmap else ())):
+                        name = system.name if view == args.input_view else f'{system.name}@{view}'
+                        for question in held:
+                            if (doc.id, question.id, name) not in done:
+                                write([answer(question, system, cmap, view, phase='heldout')[1]])
                     continue
                 # the map evolves across adaptation questions, so a refined system's rows for a
                 # document are written together and a killed job redoes the whole sequence
@@ -137,7 +151,8 @@ def main(argv=None):
                     if reviewed:
                         refine.update(state, question, trace, chunks)
                     rows.append({**row, 'reviewed': reviewed})
-                rows += [answer(question, system, state.cmap, phase='heldout')[1] for question in held]
+                rows += [answer(question, system, state.cmap, view, phase='heldout')[1]
+                         for view in (args.input_view, *args.extra_views) for question in held]
                 # analyst reads are text-only calls; scout reads are made with the document visible,
                 # on the scout's model, after one prefill of the document unless the scout is the reader
                 cost = dict(

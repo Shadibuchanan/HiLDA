@@ -18,7 +18,8 @@ import numpy as np
 from hilda.metrics import first_focus_precision
 
 N_BOOT = 2000
-ORDER = ('full', 'da', 'static_flat', 'refined_flat', 'static_hier', 'refined_hier')
+ORDER = ('full', 'da', 'static_flat', 'refined_flat', 'static_hier', 'refined_hier',
+         'static_flat@hidden', 'refined_flat@hidden', 'static_hier@hidden', 'refined_hier@hidden')
 
 
 def load(patterns: list[str]) -> list[dict]:
@@ -136,7 +137,7 @@ def refinement_effect(rows: list[dict], rng) -> list[str]:
     groups = sorted({r.get('group') or 'all' for r in held})
     lines = ['| Layout | Held-out group | Questions | Static accuracy | Refined accuracy | Refined minus static | First-focus change |',
              '|---|---|---|---|---|---|---|']
-    for layout in ('flat', 'hier'):
+    for layout in ('flat', 'hier', 'flat@hidden', 'hier@hidden'):
         static = [r for r in held if r['system'] == f'static_{layout}']
         refined = [r for r in held if r['system'] == f'refined_{layout}']
         if not static or not refined:
@@ -156,14 +157,17 @@ def cost_recovery(rows: list[dict]) -> list[str]:
     back its refinement and adaptation against DA and against full attention."""
     held = [r for r in rows if r.get('phase', 'heldout') == 'heldout']
     per_q = {s: np.mean([r['total_reads'] for r in held if r['system'] == s]) for s in systems_in(held)}
-    lines = ['| System | Reads per held-out question (M) | Adaptation questions per doc | Reads per adaptation question (M) | Refinement reads per doc (M) | Breaks even with DA after | Breaks even with full after |',
+    lines = ['| System | Reads per held-out question (M) | Adaptation questions per doc | Reads per adaptation question (M) | Review and map-edit reads per doc (M) | Breaks even with DA after | Breaks even with full after |',
              '|---|---|---|---|---|---|---|']
     for system in systems_in(held):
-        adapt = [r for r in rows if r['system'] == system and r.get('phase') == 'adapt']
+        # a map frozen and reused under another input view was adapted under the main one
+        adapt = [r for r in rows if r['system'] == system.partition('@')[0] and r.get('phase') == 'adapt']
         docs = {r['doc_id'] for r in adapt}
         n_adapt = len(adapt) / len(docs) if docs else 0.0
         c_adapt = np.mean([r['total_reads'] for r in adapt]) if adapt else 0.0
-        refine = np.mean([next(r['refine_reads_total'] for r in adapt if r['doc_id'] == d) for d in docs]) if docs else 0.0
+        # scout reads count at full weight, which is exact when the reader reviews its own attempts
+        refine = np.mean([next(r['refine_reads_total'] + r.get('scout_reads_total', 0) for r in adapt if r['doc_id'] == d)
+                          for d in docs]) if docs else 0.0
         upfront = n_adapt * (c_adapt - per_q[system]) + refine
 
         def breakeven(base: str) -> str:

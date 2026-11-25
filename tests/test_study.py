@@ -101,8 +101,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     out = tmp_path / 'study.jsonl'
     argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
             '--shard', '1/2', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
-            '--filler', 'offline', '--input-view', 'hidden', '--systems', ','.join(SYSTEMS),
-            '--scout', 'self', '--review', 'always', '--out', str(out)]
+            '--filler', 'offline', '--systems', ','.join(SYSTEMS), '--review', 'always', '--out', str(out)]
 
     main(argv)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
@@ -110,23 +109,26 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     by_system = {}
     for r in rows:
         by_system.setdefault(r['system'], []).append(r)
-    assert set(by_system) == set(SYSTEMS)
+    maps_only = {name for name, spec in SYSTEMS.items() if spec.protocol is Protocol.MAP}
+    assert set(by_system) == set(SYSTEMS) | {f'{name}@hidden' for name in maps_only}
     for name, group in by_system.items():
+        base_name, _, view = name.partition('@')
         phases = [r['phase'] for r in group]
-        if SYSTEMS[name].refined:
+        if SYSTEMS[base_name].refined and not view:
             assert phases == ['adapt'] * 4 + ['heldout'] * 8
             assert [r['adapt_step'] for r in group[:4]] == [0, 1, 2, 3]
             assert all(r['reviewed'] for r in group[:4])
-            assert all(r['n_reviews'] == 4 and r['scout_reads_total'] > r['refine_reads_total'] > 0 for r in group)
-            assert all(r['scout_prefill_tokens'] == 0 and r['scout'] == 'self' for r in group)
         else:
             assert phases == ['heldout'] * 8
+        if SYSTEMS[base_name].refined:
+            assert all(r['n_reviews'] == 4 and r['scout_reads_total'] > r['refine_reads_total'] > 0 for r in group)
+            assert all(r['scout_prefill_tokens'] == 0 and r['scout'] == 'self' for r in group)
         assert {r['group'] for r in group if r['phase'] == 'heldout'} == {'revisit', 'shift'}
-        assert all(r['input_view'] == 'hidden' and r['split'] == 'eval' for r in group)
+        assert all(r['input_view'] == (view or 'question') and r['split'] == 'eval' for r in group)
     held = {r['question_id'] for r in by_system['full']}
     assert all({r['question_id'] for r in g if r['phase'] == 'heldout'} == held for g in by_system.values())
-    static, full = by_system['static_hier'][0], by_system['full'][0]
-    assert static['attended_input'] < full['attended_input'] * static['suffix_tokens'] / full['suffix_tokens']
+    question_view, hidden_view = by_system['static_flat'][0], by_system['static_flat@hidden'][0]
+    assert hidden_view['attended_input'] < question_view['attended_input'] < by_system['full'][0]['attended_input'] * 40
 
     maps = [json.loads(line) for line in out.with_suffix('.maps.jsonl').read_text().splitlines()]
     assert sorted(m['system'] for m in maps) == ['refined_flat', 'refined_hier']

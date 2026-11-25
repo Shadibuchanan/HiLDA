@@ -23,7 +23,7 @@ from typing import Protocol, Sequence
 from hilda.maps import CountTokens
 from hilda.types import Chunk, ContextMap, Question, Trace
 
-NOTES_BUDGET = 512
+NOTES_BUDGET = 1024
 DISTILLER_TOKENS = 700
 CARTOGRAPHER_TOKENS = 500
 TRANSCRIPT_CHARS = 6000
