@@ -55,7 +55,7 @@ def render_page(page: DirectoryPage) -> str:
 
 
 def render_root(cmap: ContextMap) -> str:
-    lines = []
+    lines = _notes_block(cmap)
     if cmap.shortcuts:
         lines += ['Shortcuts:', *(f'- {s}' for s in cmap.shortcuts), '']
     lines.append('Directory root:')
@@ -66,11 +66,17 @@ def render_root(cmap: ContextMap) -> str:
 
 
 def render_flat(cmap: ContextMap) -> str:
-    blocks = []
+    blocks = ['\n'.join(_notes_block(cmap)[:-1])] if cmap.notes else []
     if cmap.shortcuts:
         blocks.append('\n'.join(['Shortcuts:', *(f'- {s}' for s in cmap.shortcuts)]))
     blocks += [render_page(page) for page in cmap.pages]
     return '\n\n'.join(blocks)
+
+
+def _notes_block(cmap: ContextMap) -> list[str]:
+    if not cmap.notes:
+        return []
+    return ['Notes from earlier questions on this document:', cmap.notes, '']
 
 
 def _labelled(label: str, description: str) -> str:

@@ -15,12 +15,12 @@ from hilda import refine
 from hilda.chunking import chunk_document
 from hilda.data import study_split
 from hilda.engine import INPUT_VIEWS, Engine
-from hilda.maps import ExtractiveDescriber, TextGenerator, build_map, render_flat
+from hilda.maps import ExtractiveDescriber, TextGenerator, build_map
 from hilda.prompt import PROMPT_VERSION
 from hilda.run import DATASETS, attention_layout, completed, load_model, scored_row
 from hilda.types import SYSTEMS, Protocol
 
-DEFAULT_SYSTEMS = 'full,da,static_flat,static_hier,refined_flat,refined_hier'
+DEFAULT_SYSTEMS = 'full,da,static_flat,static_hier,refined_flat'
 
 
 def parse_args(argv=None):
@@ -109,13 +109,12 @@ def main(argv=None):
                 # document are written together and a killed job redoes the whole sequence
                 if all((doc.id, q.id, system.name) in done for q in (*adapt, *held)):
                     continue
-                state = refine.start(base)
+                state = refine.start(base, llm, count_tokens)
                 tokens_before, reads_before = llm.tokens_used, llm.reads_used
                 rows = []
                 for step, question in enumerate(adapt):
                     trace, row = answer(question, system, state.cmap, phase='adapt', adapt_step=step)
-                    refine.update(state, question, trace, chunks, llm, count_tokens)
-                    assert refine.chunk_ids(state.cmap) == [c.id for c in chunks], 'refinement lost a chunk'
+                    refine.update(state, question, trace, chunks)
                     rows.append({**row, 'refine_tokens_after': llm.tokens_used - tokens_before})
                 rows += [answer(question, system, state.cmap, phase='heldout')[1] for question in held]
                 refine_tokens, refine_reads = llm.tokens_used - tokens_before, llm.reads_used - reads_before
@@ -123,8 +122,8 @@ def main(argv=None):
                        for row in rows])
                 maps_sink.write(json.dumps(dict(
                     doc_id=doc.id, system=system.name, model=args.model, input_view=args.input_view,
-                    refine_tokens=refine_tokens, refine_reads=refine_reads, base_map=render_flat(base), final_map=render_flat(state.cmap),
-                    scores=state.scores, misses=state.misses, updates=state.log,
+                    refine_tokens=refine_tokens, refine_reads=refine_reads, notes=state.cmap.notes,
+                    peek_map=state.policy.current_map_text, scores=state.policy.scores, updates=state.log,
                 )) + '\n')
                 maps_sink.flush()
 

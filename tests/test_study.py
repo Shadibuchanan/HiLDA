@@ -88,9 +88,12 @@ def test_a_map_system_reading_its_input_hidden_never_depends_on_chunk_content():
             comparable(session.answer(question, SYSTEMS[name], None))
 
 
-def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_path):
+def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_path, monkeypatch):
+    from hilda import refine
     from hilda.study import main
 
+    monkeypatch.setattr(refine, 'DISTILLER_TOKENS', 4)
+    monkeypatch.setattr(refine, 'CARTOGRAPHER_TOKENS', 4)
     tok = tokenizer(SMOL)
     model_dir = tmp_path / 'tiny'
     tiny_llama(len(tok)).save_pretrained(model_dir)
@@ -98,7 +101,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     out = tmp_path / 'study.jsonl'
     argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
             '--shard', '1/2', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
-            '--filler', 'offline', '--input-view', 'hidden', '--out', str(out)]
+            '--filler', 'offline', '--input-view', 'hidden', '--systems', ','.join(SYSTEMS), '--out', str(out)]
 
     main(argv)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
@@ -124,7 +127,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
 
     maps = [json.loads(line) for line in out.with_suffix('.maps.jsonl').read_text().splitlines()]
     assert sorted(m['system'] for m in maps) == ['refined_flat', 'refined_hier']
-    assert all(len(m['updates']) == 4 and m['final_map'] for m in maps)
+    assert all(len(m['updates']) == 4 and m['peek_map'].startswith('## CONTEXT ROADMAP') for m in maps)
 
     main(argv)
     assert len(out.read_text().splitlines()) == len(rows)

@@ -180,22 +180,28 @@ def cost_recovery(rows: list[dict]) -> list[str]:
 
 
 def refinement_log(patterns: list[str]) -> list[str]:
-    outcomes, edits, evictions, updates = defaultdict(int), 0, 0, 0
+    steps = answered = with_quotes = with_edits = operations = docs = note_items = 0
     for path in sorted({f for p in patterns for f in glob.glob(p)}):
         maps = Path(path).with_suffix('.maps.jsonl')
         if not maps.exists():
             continue
         for line in maps.read_text(encoding='utf-8').splitlines():
-            if line.strip():
-                for update in json.loads(line)['updates']:
-                    updates += 1
-                    outcomes[update.get('outcome', 'unknown')] += 1
-                    edits += len(update['edits'])
-                    evictions += len(update['evicted'])
-    if not updates:
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            docs += 1
+            note_items += sum(1 for item in record.get('notes', '').splitlines() if item.startswith('- '))
+            for update in record['updates']:
+                steps += 1
+                answered += bool(update.get('answered'))
+                with_quotes += bool(update.get('quotes'))
+                with_edits += bool(update.get('operations'))
+                operations += update.get('operations', 0)
+    if not steps:
         return ['No refinement log found.']
-    parts = ', '.join(f'{k} {v}' for k, v in sorted(outcomes.items(), key=lambda kv: -kv[1]))
-    return [f'{updates} refinement steps: {parts}. {edits} entries rewritten, {evictions} eviction actions.']
+    return [f'{steps} refinement steps over {docs} document-system pairs. The reader answered in {answered}, copied at '
+            f'least one locatable sentence in {with_quotes}, and the map changed in {with_edits} ({operations} '
+            f'operations). Final maps hold {note_items / docs:.1f} notes on average.']
 
 
 def input_view(open_rows: list[dict], hidden_rows: list[dict], rng) -> list[str]:

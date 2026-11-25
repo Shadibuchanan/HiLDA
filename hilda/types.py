@@ -58,6 +58,8 @@ class ContextMap:
     pages: tuple[DirectoryPage, ...]
     shortcuts: tuple[str, ...] = ()
     construction_tokens: int = 0
+    # what refinement has learned about the document, shown above the directory
+    notes: str = ''
 
 
 class Protocol(Enum):
