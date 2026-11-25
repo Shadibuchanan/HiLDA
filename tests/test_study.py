@@ -121,3 +121,16 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
 
     main(argv)
     assert len(out.read_text().splitlines()) == len(rows)
+
+
+def test_reading_the_input_in_small_steps_gives_the_same_answers():
+    engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
+    whole = engine.open_document(doc, chunks)
+    engine.input_chunk_tokens = 37
+    stepped = engine.open_document(doc, chunks)
+    for system in SYSTEMS.values():
+        for hide in (False, True):
+            engine.input_chunk_tokens = 4096
+            expected = comparable(whole.answer(doc.questions[0], system, cmap, hide))
+            engine.input_chunk_tokens = 37
+            assert comparable(stepped.answer(doc.questions[0], system, cmap, hide)) == expected

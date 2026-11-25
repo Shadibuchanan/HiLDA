@@ -83,11 +83,15 @@ class _StreamText:
 
 
 class Engine:
-    def __init__(self, model, tokenizer, max_new_tokens: int = 1024, block_size: int = 16):
+    def __init__(self, model, tokenizer, max_new_tokens: int = 1024, block_size: int = 16,
+                 input_chunk_tokens: int = 4096):
+        # input_chunk_tokens bounds the attention buffer of one forward pass; a smaller value
+        # reads the same tokens in more steps, for GPUs with little free memory
         self.model = model.eval()
         self.tokenizer = tokenizer
         self.max_new_tokens = max_new_tokens
         self.block_size = block_size
+        self.input_chunk_tokens = input_chunk_tokens
         eos = model.generation_config.eos_token_id
         self.stop_ids = {tokenizer.eos_token_id, *(eos if isinstance(eos, list) else [eos])} - {None}
 
@@ -95,7 +99,7 @@ class Engine:
     def open_document(self, doc: Document, chunks: list[Chunk]) -> DocumentSession:
         prefix = build_prefix(self.tokenizer, chunks)
         cache = new_cache(self.model)
-        prefill(self.model, list(prefix.ids), cache)
+        prefill(self.model, list(prefix.ids), cache, self.input_chunk_tokens)
         return DocumentSession(self, doc, prefix, cache)
 
 
@@ -123,7 +127,10 @@ class DocumentSession:
             input_mask = None
             if hide_chunks_from_input and system.protocol is Protocol.MAP:
                 input_mask = _without_chunks(self.prefix, len(suffix.ids), model.device)
-            logits = forward(model, list(suffix.ids), self.cache, input_mask)
+            for start in range(0, len(suffix.ids), engine.input_chunk_tokens):
+                part = list(suffix.ids[start:start + engine.input_chunk_tokens])
+                seen = self.cache.get_seq_length() + len(part)
+                logits = forward(model, part, self.cache, None if input_mask is None else input_mask[:seen])
             while True:
                 token = int(logits.argmax())
                 if token in engine.stop_ids:

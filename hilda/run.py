@@ -106,6 +106,8 @@ def parse_args(argv=None):
                    help='synthetic haystack prose; offline is repetitive placeholder text for smoke tests')
     p.add_argument('--describer', choices=DESCRIBERS, default='extractive')
     p.add_argument('--max-new-tokens', type=int, default=1024)
+    p.add_argument('--input-chunk-tokens', type=int, default=4096,
+                   help='tokens per forward pass when reading the document and each question')
     p.add_argument('--dtype', default='bfloat16')
     p.add_argument('--device', default='auto')
     p.add_argument('--input-view', choices=('open', 'hidden'), default='open',
@@ -134,7 +136,8 @@ def main(argv=None):
         return len(encode(text))
 
     systems = [SYSTEMS[name] for name in args.systems.split(',')]
-    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
+    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens,
+                    input_chunk_tokens=args.input_chunk_tokens)
     describer = DESCRIBERS[args.describer](model, tokenizer)
     run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,

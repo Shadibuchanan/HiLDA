@@ -38,6 +38,8 @@ def parse_args(argv=None):
     p.add_argument('--input-view', choices=('open', 'hidden'), default='hidden',
                    help='hidden: map systems read their instructions, map and question without seeing the chunks')
     p.add_argument('--max-new-tokens', type=int, default=1024)
+    p.add_argument('--input-chunk-tokens', type=int, default=4096,
+                   help='tokens per forward pass when reading the document and each question')
     p.add_argument('--dtype', default='bfloat16')
     p.add_argument('--device', default='auto')
     p.add_argument('--out', default='results/study.jsonl')
@@ -65,7 +67,8 @@ def main(argv=None):
         return len(encode(text))
 
     systems = [SYSTEMS[name] for name in args.systems.split(',')]
-    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
+    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens,
+                    input_chunk_tokens=args.input_chunk_tokens)
     llm = TextGenerator(model, tokenizer)
     hide = args.input_view == 'hidden'
     shard, n_shards = (int(x) for x in args.shard.split('/'))

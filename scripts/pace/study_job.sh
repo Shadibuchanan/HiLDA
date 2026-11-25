@@ -18,6 +18,8 @@ cd $ROOT/code
 R=$ROOT/results
 nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
 IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
+# INPUT_CHUNK lowers the tokens read per forward pass, for cards with little free memory
+CHUNK_ARGS=${INPUT_CHUNK:+--input-chunk-tokens $INPUT_CHUNK}
 
 model_for() {
     case $1 in
@@ -33,15 +35,15 @@ run_task() {
     IFS=: read -r kind a b c <<< "$2"
     case $kind in
         study)
-            python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" \
+            python -m hilda.study --model "$model" --dataset "$a" --shard "$b" --docs "$c" $CHUNK_ARGS \
                 --out "$R/study-$tag-$a-s${b/\//of}.jsonl" ;;
         devab)
             if [ "$a" = loogle ]; then
-                python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 \
+                python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 $CHUNK_ARGS \
                     --systems static_flat,static_hier --input-view hidden --out "$R/$tag-loogle-extractive-hidden.jsonl"
             else
                 python -m hilda.run --model "$model" --dataset synthetic --split dev --lengths 16000,32000,64000 \
-                    --docs "${b:-1}" --systems static_flat,static_hier --input-view hidden \
+                    --docs "${b:-1}" --systems static_flat,static_hier --input-view hidden $CHUNK_ARGS \
                     --out "$R/$tag-synthetic-extractive-hidden.jsonl"
             fi ;;
         judge)
