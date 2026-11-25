@@ -14,7 +14,7 @@ from pathlib import Path
 from hilda import refine
 from hilda.chunking import chunk_document
 from hilda.data import study_split
-from hilda.engine import Engine
+from hilda.engine import INPUT_VIEWS, Engine
 from hilda.maps import ExtractiveDescriber, TextGenerator, build_map, render_flat
 from hilda.prompt import PROMPT_VERSION
 from hilda.run import DATASETS, attention_layout, completed, load_model, scored_row
@@ -35,8 +35,8 @@ def parse_args(argv=None):
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--loogle-path', default=None)
     p.add_argument('--filler', choices=('loogle', 'offline'), default='loogle')
-    p.add_argument('--input-view', choices=('open', 'hidden'), default='hidden',
-                   help='hidden: map systems read their instructions, map and question without seeing the chunks')
+    p.add_argument('--input-view', choices=INPUT_VIEWS, default='question',
+                   help='how map systems read their instructions, map and question (see hilda.engine)')
     p.add_argument('--max-new-tokens', type=int, default=1024)
     p.add_argument('--input-chunk-tokens', type=int, default=4096,
                    help='tokens per forward pass when reading the document and each question')
@@ -70,7 +70,6 @@ def main(argv=None):
     engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens,
                     input_chunk_tokens=args.input_chunk_tokens)
     llm = TextGenerator(model, tokenizer)
-    hide = args.input_view == 'hidden'
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
@@ -94,7 +93,7 @@ def main(argv=None):
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
 
             def answer(question, system, cmap, **extra):
-                trace = session.answer(question, system, cmap, hide)
+                trace = session.answer(question, system, cmap, args.input_view)
                 print(f'{doc.id} {question.id} {system.name} {extra.get("phase")}: {trace.stop_reason} '
                       f'{trace.n_generated} tokens, {trace.wall_seconds:.1f}s', flush=True)
                 return trace, scored_row(trace, question, chunks, {**doc_meta, 'group': group.get(question.id), **extra})

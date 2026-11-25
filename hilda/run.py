@@ -9,7 +9,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer
 
 from hilda.chunking import chunk_document, evidence_chunk_ids
-from hilda.engine import Engine
+from hilda.engine import INPUT_VIEWS, Engine
 from hilda.maps import ExtractiveDescriber, LLMDescriber, build_map
 from hilda.prompt import PROMPT_VERSION
 from hilda.types import SYSTEMS, Protocol
@@ -110,8 +110,8 @@ def parse_args(argv=None):
                    help='tokens per forward pass when reading the document and each question')
     p.add_argument('--dtype', default='bfloat16')
     p.add_argument('--device', default='auto')
-    p.add_argument('--input-view', choices=('open', 'hidden'), default='open',
-                   help='hidden: map systems read their instructions, map and question without seeing the chunks')
+    p.add_argument('--input-view', choices=INPUT_VIEWS, default='open',
+                   help='how map systems read their instructions, map and question (see hilda.engine)')
     p.add_argument('--out', default='results/run.jsonl')
     args = p.parse_args(argv)
     static = {name for name, spec in SYSTEMS.items() if not spec.refined}
@@ -160,7 +160,7 @@ def main(argv=None):
                 'map_construction_tokens': cmap.construction_tokens if cmap else None,
             }
             for question, system in pending:
-                trace = session.answer(question, system, cmap, args.input_view == 'hidden')
+                trace = session.answer(question, system, cmap, args.input_view)
                 row = scored_row(trace, question, chunks, doc_meta)
                 sink.write(json.dumps(row) + '\n')
                 sink.flush()

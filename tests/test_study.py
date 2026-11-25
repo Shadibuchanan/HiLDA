@@ -5,6 +5,7 @@ import torch
 
 from hilda.data import make_document, study_split
 from hilda.data.synthetic import offline_filler
+from hilda.prompt import build_suffix
 from hilda.types import SYSTEMS, Protocol
 from tests.test_engine import build, comparable, corrupt
 from tests.tiny_models import SMOL, tiny_llama, tokenizer
@@ -63,11 +64,11 @@ def test_a_map_system_reading_its_input_hidden_never_depends_on_chunk_content():
         chunk_positions[start:end] = True
 
     for system in (s for s in SYSTEMS.values() if s.protocol is Protocol.MAP):
-        clean = session.answer(question, system, cmap, True)
+        clean = session.answer(question, system, cmap, 'hidden')
         intact = copy.deepcopy(session.cache)
         with torch.inference_mode():
             corrupt(session.cache, chunk_positions, sliding_only=False)
-        assert comparable(session.answer(question, system, cmap, True)) == comparable(clean)
+        assert comparable(session.answer(question, system, cmap, 'hidden')) == comparable(clean)
         session.cache = intact
 
         n = clean.suffix_tokens
@@ -75,9 +76,15 @@ def test_a_map_system_reading_its_input_hidden_never_depends_on_chunk_content():
         assert clean.input_attended == n * visible + n * (n + 1) // 2
         opened = session.answer(question, system, cmap)
         assert opened.input_attended == n * prefix_len + n * (n + 1) // 2
+        a = build_suffix(engine.tokenizer, prefix_len, system, cmap, question).question_start
+        b = n - a
+        mixed = session.answer(question, system, cmap, 'question')
+        assert 0 < a < n
+        assert mixed.input_attended == a * visible + a * (a + 1) // 2 + b * (prefix_len + a) + b * (b + 1) // 2
+        assert clean.input_attended < mixed.input_attended < opened.input_attended
 
     for name in ('full', 'da'):
-        assert comparable(session.answer(question, SYSTEMS[name], None, True)) == \
+        assert comparable(session.answer(question, SYSTEMS[name], None, 'hidden')) == \
             comparable(session.answer(question, SYSTEMS[name], None))
 
 
@@ -91,7 +98,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     out = tmp_path / 'study.jsonl'
     argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
             '--shard', '1/2', '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
-            '--filler', 'offline', '--out', str(out)]
+            '--filler', 'offline', '--input-view', 'hidden', '--out', str(out)]
 
     main(argv)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
@@ -129,7 +136,7 @@ def test_reading_the_input_in_small_steps_gives_the_same_answers():
     engine.input_chunk_tokens = 37
     stepped = engine.open_document(doc, chunks)
     for system in SYSTEMS.values():
-        for hide in (False, True):
+        for hide in ('open', 'hidden', 'question'):
             engine.input_chunk_tokens = 4096
             expected = comparable(whole.answer(doc.questions[0], system, cmap, hide))
             engine.input_chunk_tokens = 37

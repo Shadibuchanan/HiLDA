@@ -6,7 +6,7 @@
 #   GROUPS_SPEC="g31@0,1=study:loogle:0/2:20,study:synthetic:0/2:2;g31@2,3=study:loogle:1/2:20"
 # Tasks:
 #   study:DATASET:SHARD:DOCS   held-out study on evaluation documents (resumes from its output)
-#   devab:DATASET[:DOCS]       static maps on the development set with the input read hidden
+#   devab:DATASET:DOCS:VIEW    static maps on the development set under input view VIEW
 #   judge                      rubric judge over every study file's free-text answers
 set -uo pipefail
 : "${GROUPS_SPEC:?set GROUPS_SPEC}"
@@ -40,11 +40,12 @@ run_task() {
         devab)
             if [ "$a" = loogle ]; then
                 python -m hilda.run --model "$model" --dataset loogle --split dev --docs 7 $CHUNK_ARGS \
-                    --systems static_flat,static_hier --input-view hidden --out "$R/$tag-loogle-extractive-hidden.jsonl"
+                    --systems static_flat,static_hier --input-view "${c:-question}" \
+                    --out "$R/$tag-loogle-extractive-${c:-question}.jsonl"
             else
                 python -m hilda.run --model "$model" --dataset synthetic --split dev --lengths 16000,32000,64000 \
-                    --docs "${b:-1}" --systems static_flat,static_hier --input-view hidden $CHUNK_ARGS \
-                    --out "$R/$tag-synthetic-extractive-hidden.jsonl"
+                    --docs "${b:-1}" --systems static_flat,static_hier --input-view "${c:-question}" $CHUNK_ARGS \
+                    --out "$R/$tag-synthetic-extractive-${c:-question}.jsonl"
             fi ;;
         judge)
             python -m hilda.judge --model "$model" $R/study-*.jsonl ;;

@@ -60,6 +60,7 @@ class Suffix:
     ids: tuple[int, ...]
     page_spans: dict[int, Span]
     map_tokens: int
+    question_start: int
 
 
 def build_prefix(tokenizer, chunks: list[Chunk]) -> Prefix:
@@ -81,7 +82,7 @@ def build_suffix(tokenizer, prefix_len: int, system: SystemSpec, cmap: ContextMa
         if f'p{page.id}' in points
     }
     map_tokens = points['/map'] - points['map'] if 'map' in points else 0
-    return Suffix(tuple(ids[cut:]), page_spans, map_tokens)
+    return Suffix(tuple(ids[cut:]), page_spans, map_tokens, points['question'] - cut)
 
 
 def user_message(chunks: list[Chunk], system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
@@ -111,7 +112,7 @@ def _suffix_body(system: SystemSpec, cmap: ContextMap | None, question: Question
     render = MAP_RENDERERS[system.layout]
     if render is not None:
         parts.append(f'Map:\n{_point("map")}{render(cmap)}{_point("/map")}')
-    parts.append(f'Question:\n{question.text.strip()}')
+    parts.append(f'{_point("question")}Question:\n{question.text.strip()}')
     return '\n\n'.join(parts)
 
 
