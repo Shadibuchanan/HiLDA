@@ -166,3 +166,23 @@ def test_asking_with_the_document_visible_counts_its_reads_and_leaves_the_cache_
     assert 0 < n_input < 40
     assert reads == sum(prefix_len + i for i in range(1, tokens + 1))
     assert comparable(session.answer(doc.questions[0], SYSTEMS['full'], None)) == before
+
+
+def test_asking_with_only_some_chunks_visible_never_depends_on_the_hidden_ones():
+    engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
+    session = engine.open_document(doc, chunks)
+    prefix_len = len(session.prefix.ids)
+    shown = [chunks[0].id, chunks[1].id]
+    hidden = torch.zeros(prefix_len, dtype=torch.bool)
+    for chunk_id, (start, end) in session.prefix.chunk_spans.items():
+        if chunk_id not in shown:
+            hidden[start:end] = True
+
+    reply, tokens, reads = session.ask('Where is the reactor mentioned?', 5, chunks=shown)
+    assert reads == sum(prefix_len - int(hidden.sum()) + i for i in range(1, tokens + 1))
+    assert reads < session.ask('Where is the reactor mentioned?', 5)[2]
+
+    with torch.inference_mode():
+        corrupt(session.cache, hidden, sliding_only=False)
+    assert session.ask('Where is the reactor mentioned?', 5, chunks=shown) == (reply, tokens, reads)
+    assert session.cache.get_seq_length() == prefix_len

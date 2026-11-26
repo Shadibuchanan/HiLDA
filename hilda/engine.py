@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
@@ -117,28 +118,39 @@ class DocumentSession:
     cache: DynamicCache
 
     @torch.inference_mode()
-    def ask(self, text: str, max_new_tokens: int) -> tuple[str, int, int]:
-        """Greedy reply to free text with the whole document visible.
+    def ask(self, text: str, max_new_tokens: int, chunks: Sequence[int] | None = None) -> tuple[str, int, int]:
+        """Greedy reply to free text with the whole document visible, or only the given chunks of it.
 
         Returns the reply, the tokens processed, and the KV reads. The cache is left at the prefix.
         """
         engine, model = self.engine, self.engine.model
         ids = build_text_suffix(engine.tokenizer, text)
         out = _StreamText(engine.tokenizer)
+        prefix_len = len(self.prefix.ids)
+        visible = torch.ones(prefix_len, dtype=torch.bool)
+        if chunks is not None:
+            for chunk_id, (start, end) in self.prefix.chunk_spans.items():
+                if chunk_id not in chunks:
+                    visible[start:end] = False
+        n_hidden = prefix_len - int(visible.sum())
+
+        def mask(kv_len: int) -> torch.Tensor | None:
+            return F.pad(visible, (0, kv_len - prefix_len), value=True) if n_hidden else None
+
         reads = 0
         try:
             for start in range(0, len(ids), engine.input_chunk_tokens):
                 part = list(ids[start:start + engine.input_chunk_tokens])
                 before = self.cache.get_seq_length()
-                logits = forward(model, part, self.cache)
-                reads += len(part) * before + len(part) * (len(part) + 1) // 2
+                logits = forward(model, part, self.cache, mask(before + len(part)))
+                reads += len(part) * (before - n_hidden) + len(part) * (len(part) + 1) // 2
             while len(out.ids) < max_new_tokens:
                 token = int(logits.argmax())
                 if token in engine.stop_ids:
                     break
                 out.push(token)
-                reads += self.cache.get_seq_length() + 1
-                logits = forward(model, [token], self.cache)
+                reads += self.cache.get_seq_length() + 1 - n_hidden
+                logits = forward(model, [token], self.cache, mask(self.cache.get_seq_length() + 1))
         finally:
             crop_to(self.cache, len(self.prefix.ids))
         return out.text, len(ids) + len(out.ids), reads
