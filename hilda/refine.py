@@ -163,8 +163,13 @@ def needs_review(trace: Trace) -> bool:
             or len(trace.focused_chunks) > TARGETED_CHUNKS)
 
 
-def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence[Chunk]) -> dict:
-    """One PEEK step after an adaptation question. Returns the record added to state.log."""
+def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence[Chunk],
+           distill: bool = True) -> dict:
+    """One PEEK step after an adaptation question. Returns the record added to state.log.
+
+    Without `distill` the scout's sentences still enter the roadmap, and PEEK's Distiller and
+    Cartographer are skipped.
+    """
     quotes = copied_sentences(trace.response, chunks)
     located = locate(state.scout, question, trace, chunks) if state.scout is not None else None
     surveyed: list[tuple[int, str]] = []
@@ -177,17 +182,22 @@ def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence
         indexed = index(state.policy, [*located, *surveyed])
     else:
         indexed = 0
-    result = state.policy.update(trajectory=trajectory(question, trace, quotes, located),
-                                 question=question.text.strip())
     record = dict(
         question_id=question.id, opened=list(trace.focused_chunks), used_global=trace.used_global,
         answered=bool(trace.answer and trace.answer.strip()), quotes=[[c, q] for c, q in quotes],
         located=None if located is None else [[c, q] for c, q in located],
-        surveyed=[[c, q] for c, q in surveyed], indexed=indexed,
-        diagnosis=result.distiller.diagnosis, candidates=result.distiller.cache_candidates,
-        item_tags=result.distiller.item_tags, operations=result.operations_applied,
-        cartographer=result.cartographer_raw, notes=reader_notes(result.map_text),
+        surveyed=[[c, q] for c, q in surveyed], indexed=indexed, distilled=distill,
+        diagnosis=None, candidates=[], item_tags={}, operations=0, cartographer=None,
     )
+    if distill:
+        result = state.policy.update(trajectory=trajectory(question, trace, quotes, located),
+                                     question=question.text.strip())
+        record.update(
+            diagnosis=result.distiller.diagnosis, candidates=result.distiller.cache_candidates,
+            item_tags=result.distiller.item_tags, operations=result.operations_applied,
+            cartographer=result.cartographer_raw,
+        )
+    record['notes'] = reader_notes(state.policy.current_map_text)
     state.log.append(record)
     return record
 

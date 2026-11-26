@@ -205,6 +205,20 @@ def test_a_survey_reads_the_document_a_window_of_chunks_at_a_time():
     assert 'Only Magic Chunks 9 to 12 of the document are shown above.' in scout.prompts[3]
 
 
+def test_a_review_without_the_text_step_still_indexes_what_the_scout_found():
+    chunks = make_chunks()
+    scout, analyst = Scripted(located=f'Magic Chunk 6: "{FACT}"'), Scripted(operations=[ADD_LOCATION])
+    state = refine.start(make_map(chunks), analyst, count, scout=scout, survey=False)
+
+    record = refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks, distill=False)
+
+    assert analyst.prompts == [] and not record['distilled'] and record['operations'] == 0
+    assert record['indexed'] == 1 and record['notes'] == state.cmap.notes == f'Context roadmap:\n- Magic Chunk 6: {FACT}'
+
+    record = refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks)
+    assert len(analyst.prompts) == 2 and record['distilled'] and record['operations'] == 1
+
+
 def test_long_sentences_are_cut_short_in_the_roadmap_and_the_budget_still_holds():
     words = ' '.join(f'word{i}' for i in range(40))
     assert refine._entry(4, words) == 'Magic Chunk 4: ' + ' '.join(f'word{i}' for i in range(24)) + ' ...'

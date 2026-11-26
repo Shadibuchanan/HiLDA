@@ -140,6 +140,30 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     assert len(out.read_text().splitlines()) == len(rows)
 
 
+def test_the_text_step_can_be_kept_for_attempts_that_struggled(tmp_path, monkeypatch):
+    from hilda import refine
+    from hilda.study import main
+
+    monkeypatch.setattr(refine, 'LOCATE_TOKENS', 4)
+    monkeypatch.setattr(refine, 'SURVEY_TOKENS', 4)
+    monkeypatch.setattr(refine, 'needs_review', lambda trace: False)
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    out = tmp_path / 'study.jsonl'
+
+    main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2', '--shard', '1/2',
+          '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32', '--filler', 'offline',
+          '--systems', 'refined_flat', '--frozen-views', '', '--review', 'always', '--text-step', 'trouble',
+          '--out', str(out)])
+
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(rows) == 12 and all(r['text_step'] == 'trouble' for r in rows)
+    assert all(r['n_reviews'] == 4 and r['n_distilled'] == 0 for r in rows)
+    assert all(r['scout_reads_total'] > 0 and r['refine_reads_total'] == 0 for r in rows)
+
+
 def test_reading_the_input_in_small_steps_gives_the_same_answers():
     engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
     whole = engine.open_document(doc, chunks)

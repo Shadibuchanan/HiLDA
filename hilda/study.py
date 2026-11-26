@@ -8,7 +8,9 @@ only the held-out questions. Maps start from the same extractive entries and res
 `--scout` picks who reviews a trajectory: `none` (the reader, from the trajectory alone), `self`
 (the reader, with the whole document visible), or a model id (a second, usually cheaper model
 with the whole document visible from its own cache). `--review trouble` reviews only attempts
-that visibly struggled, and `always` reviews every adaptation question.
+that visibly struggled, and `always` reviews every adaptation question. `--text-step trouble`
+runs PEEK's Distiller and Cartographer only on the reviewed attempts that struggled, so the
+others cost the scout's reads alone.
 """
 from __future__ import annotations
 
@@ -47,6 +49,8 @@ def parse_args(argv=None):
                    help='how map systems read their instructions, map and question (see hilda.engine)')
     p.add_argument('--scout', default='self', help='self, a model id, or none: who reviews trajectories')
     p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
+    p.add_argument('--text-step', choices=('always', 'trouble'), default='always',
+                   help="which reviewed attempts PEEK's Distiller and Cartographer run on")
     p.add_argument('--no-survey', action='store_true',
                    help='the scout only locates the evidence for each question and never copies other facts of that kind')
     p.add_argument('--frozen-views', default='hidden',
@@ -97,7 +101,7 @@ def main(argv=None):
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
-                'scout': args.scout, 'review': args.review, 'survey': not args.no_survey, **attention_layout(model)}
+                'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'survey': not args.no_survey, **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink, maps_out.open('a', encoding='utf-8') as maps_sink:
         def write(rows):
@@ -156,9 +160,10 @@ def main(argv=None):
                 rows = []
                 for step, question in enumerate(adapt):
                     trace, row = answer(question, system, state.cmap, phase='adapt', adapt_step=step)
-                    reviewed = args.review == 'always' or refine.needs_review(trace)
+                    troubled = refine.needs_review(trace)
+                    reviewed = args.review == 'always' or troubled
                     if reviewed:
-                        refine.update(state, question, trace, chunks)
+                        refine.update(state, question, trace, chunks, distill=troubled or args.text_step == 'always')
                     rows.append({**row, 'reviewed': reviewed})
                 rows += [answer(question, system, state.cmap, view, phase='heldout')[1]
                          for view in (args.input_view, *args.extra_views) for question in held]
@@ -171,6 +176,7 @@ def main(argv=None):
                     scout_reads_total=scout.reads_used if scout else 0,
                     scout_prefill_tokens=len(scout_session.prefix.ids) if scout and scout_engine is not engine else 0,
                     n_reviews=len(state.log), n_surveys=sum(bool(u['surveyed']) for u in state.log),
+                    n_distilled=sum(u['distilled'] for u in state.log),
                 )
                 write([{**row, **cost} for row in rows])
                 maps_sink.write(json.dumps(dict(
