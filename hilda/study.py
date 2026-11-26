@@ -13,8 +13,11 @@ that visibly struggled, and `always` reviews every adaptation question.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 from pathlib import Path
+
+import torch
 
 from hilda import refine
 from hilda.chunking import chunk_document
@@ -110,8 +113,12 @@ def main(argv=None):
                 continue
             chunks = chunk_document(doc, encode)
             base = build_map(chunks, ExtractiveDescriber(), count_tokens)
+            # the last document's cache has to be gone before the next document is read in,
+            # or a long document after a long document runs out of GPU memory
+            session = scout_session = scout = state = None
+            gc.collect()
+            torch.cuda.empty_cache()
             session = engine.open_document(doc, chunks)
-            scout_session = None
             doc_meta = {**run_meta, 'source': doc.source, 'length_bucket': doc.meta.get('bucket'),
                         'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
