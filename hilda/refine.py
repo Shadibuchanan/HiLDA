@@ -30,6 +30,9 @@ NOTES_BUDGET = 1024
 DISTILLER_TOKENS = 700
 CARTOGRAPHER_TOKENS = 500
 LOCATE_TOKENS = 160
+SURVEY_TOKENS = 600
+MAX_SURVEYED = 20
+INDEX_WORDS = 24
 TRANSCRIPT_CHARS = 6000
 MIN_QUOTE_WORDS = 6
 MAX_QUOTE_WORDS = 45
@@ -47,9 +50,15 @@ Question:
 Find the sentences in the document that answer the question. Copy each one word for word, one per line, in this format:
 Magic Chunk <number>: "<sentence>"
 Give at most three lines. If the document does not answer the question, reply NONE."""
+SURVEY_PROMPT = """These sentences from the document above answered a reader's question:
+{evidence}
+
+Later questions will ask about other facts of the same kind. Find other sentences in the document that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
+Magic Chunk <number>: "<sentence>"
+Give at most {limit} lines and do not repeat the sentences above. If there are none, reply NONE."""
 EVIDENCE_NOTE = """## Verified evidence
 
-The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened, say in your diagnosis where the reader went wrong, and make sure your cache candidates record which Magic Chunk holds which named entities, facts, or topics.
+The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened and say in your diagnosis where the reader went wrong. The verified sentences are already in the context roadmap with their Magic Chunk numbers, so do not propose them again. Propose a candidate only for knowledge the roadmap does not hold yet.
 
 """
 _SENTENCE = re.compile(r'\n+|(?<=[.!?])\s+')
@@ -114,6 +123,7 @@ class RefinedMap:
     base: ContextMap
     policy: object
     scout: TextModel | None
+    survey: bool = True
     log: list[dict] = field(default_factory=list)
 
     @property
@@ -123,9 +133,10 @@ class RefinedMap:
 
 
 def start(base: ContextMap, analyst: TextModel, count_tokens: CountTokens, budget: int = NOTES_BUDGET,
-          scout: TextModel | None = None) -> RefinedMap:
+          scout: TextModel | None = None, survey: bool = True) -> RefinedMap:
     """`analyst` runs PEEK's Distiller and Cartographer from text alone. `scout`, when given, first
-    locates the evidence for each reviewed question with the whole document visible."""
+    locates the evidence for each reviewed question with the whole document visible. With `survey`
+    it also copies other facts of the same kind whenever the map did not hold that evidence yet."""
     from peek.core.cartographer import Cartographer
     from peek.core.distiller import Distiller
     from peek.core.policy import CachePolicy
@@ -140,7 +151,7 @@ def start(base: ContextMap, analyst: TextModel, count_tokens: CountTokens, budge
     policy._cartographer = _Role(
         Cartographer(client, prompt=(PROMPTS / 'cartographer.txt').read_text(encoding='utf-8')),
         client, 'CARTOGRAPHER_TOKENS')
-    return RefinedMap(base, policy, scout)
+    return RefinedMap(base, policy, scout, survey)
 
 
 def needs_review(trace: Trace) -> bool:
@@ -154,12 +165,23 @@ def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence
     """One PEEK step after an adaptation question. Returns the record added to state.log."""
     quotes = copied_sentences(trace.response, chunks)
     located = locate(state.scout, question, trace, chunks) if state.scout is not None else None
+    surveyed: list[tuple[int, str]] = []
+    if located:
+        # evidence the map did not hold means the map is missing this kind of fact, so the scout
+        # is asked once for the others; evidence the map already held costs no survey
+        missing = any(_entry(c, q) not in state.policy.current_map_text for c, q in located)
+        if state.survey and missing:
+            surveyed = survey(state.scout, located, chunks)
+        indexed = index(state.policy, [*located, *surveyed])
+    else:
+        indexed = 0
     result = state.policy.update(trajectory=trajectory(question, trace, quotes, located),
                                  question=question.text.strip())
     record = dict(
         question_id=question.id, opened=list(trace.focused_chunks), used_global=trace.used_global,
         answered=bool(trace.answer and trace.answer.strip()), quotes=[[c, q] for c, q in quotes],
         located=None if located is None else [[c, q] for c, q in located],
+        surveyed=[[c, q] for c, q in surveyed], indexed=indexed,
         diagnosis=result.distiller.diagnosis, candidates=result.distiller.cache_candidates,
         item_tags=result.distiller.item_tags, operations=result.operations_applied,
         cartographer=result.cartographer_raw, notes=reader_notes(result.map_text),
@@ -179,6 +201,42 @@ def locate(scout: TextModel, question: Question, trace: Trace, chunks: Sequence[
         outcome='It answered.' if answered else f'It did not finish (stopped by {trace.stop_reason}).',
         opened=_listing(trace.focused_chunks), question=question.text.strip(),
     ), LOCATE_TOKENS)
+    return _verified(reply, chunks)[:MAX_LOCATED]
+
+
+def survey(scout: TextModel, located: Sequence[tuple[int, str]], chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
+    """Other facts of the same kind as the located evidence, copied by the scout and verified.
+
+    Questions tend to ask about one kind of fact, which a directory built from each chunk's most
+    frequent words can miss entirely. One question's evidence shows the scout what kind that is.
+    """
+    evidence = '\n'.join(f'Magic Chunk {c}: "{q}"' for c, q in located)
+    reply = scout(SURVEY_PROMPT.format(evidence=evidence, limit=MAX_SURVEYED), SURVEY_TOKENS)
+    return [pair for pair in _verified(reply, chunks) if pair not in located][:MAX_SURVEYED]
+
+
+def index(policy, found: Sequence[tuple[int, str]]) -> int:
+    """Adds verified sentences to PEEK's context roadmap, under its budget. Returns how many were new."""
+    from peek.core.evictor import evict
+    from peek.core.types import Operation
+
+    entries = []
+    for chunk_id, sentence in found:
+        entry = _entry(chunk_id, sentence)
+        if entry not in policy.current_map_text and entry not in entries:
+            entries.append(entry)
+    if entries:
+        added = policy.cmap.apply([Operation('ADD', section='context_roadmap', content=e) for e in entries])
+        policy.cmap = evict(added, policy.scores, policy.token_budget, policy.token_counter)
+    return len(entries)
+
+
+def _entry(chunk_id: int, sentence: str) -> str:
+    words = sentence.split()
+    return f'Magic Chunk {chunk_id}: ' + ' '.join(words[:INDEX_WORDS]) + (' ...' if len(words) > INDEX_WORDS else '')
+
+
+def _verified(reply: str, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
     texts = {c.id: ' '.join(c.text.split()) for c in chunks}
     found: list[tuple[int, str]] = []
     for number, rest in _LOCATED.findall(reply):
@@ -189,7 +247,7 @@ def locate(scout: TextModel, question: Question, trace: Trace, chunks: Sequence[
         chunk_id = int(number) if int(number) in holders else holders[0] if len(holders) == 1 else None
         if chunk_id is not None and (chunk_id, sentence) not in found:
             found.append((chunk_id, sentence))
-    return found[:MAX_LOCATED]
+    return found
 
 
 def copied_sentences(transcript: str, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:

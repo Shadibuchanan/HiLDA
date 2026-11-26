@@ -44,6 +44,8 @@ def parse_args(argv=None):
                    help='how map systems read their instructions, map and question (see hilda.engine)')
     p.add_argument('--scout', default='self', help='self, a model id, or none: who reviews trajectories')
     p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
+    p.add_argument('--no-survey', action='store_true',
+                   help='the scout only locates the evidence for each question and never copies other facts of that kind')
     p.add_argument('--frozen-views', default='hidden',
                    help='extra input views, comma separated, under which map systems answer the held-out '
                         'questions again; refined maps are frozen by then')
@@ -92,7 +94,7 @@ def main(argv=None):
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
-                'scout': args.scout, 'review': args.review, **attention_layout(model)}
+                'scout': args.scout, 'review': args.review, 'survey': not args.no_survey, **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink, maps_out.open('a', encoding='utf-8') as maps_sink:
         def write(rows):
@@ -142,7 +144,7 @@ def main(argv=None):
                     if scout_session is None:
                         scout_session = session if scout_engine is engine else scout_engine.open_document(doc, chunks)
                     scout = refine.Scout(scout_session)
-                state = refine.start(base, analyst, count_tokens, scout=scout)
+                state = refine.start(base, analyst, count_tokens, scout=scout, survey=not args.no_survey)
                 tokens_before, reads_before = analyst.tokens_used, analyst.reads_used
                 rows = []
                 for step, question in enumerate(adapt):
@@ -161,7 +163,7 @@ def main(argv=None):
                     scout_tokens_total=scout.tokens_used if scout else 0,
                     scout_reads_total=scout.reads_used if scout else 0,
                     scout_prefill_tokens=len(scout_session.prefix.ids) if scout and scout_engine is not engine else 0,
-                    n_reviews=len(state.log),
+                    n_reviews=len(state.log), n_surveys=sum(bool(u['surveyed']) for u in state.log),
                 )
                 write([{**row, **cost} for row in rows])
                 maps_sink.write(json.dumps(dict(

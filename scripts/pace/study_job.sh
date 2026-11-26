@@ -18,6 +18,15 @@ export HF_HOME=$ROOT/hf HF_HUB_OFFLINE=1 HILDA_LOOGLE_PATH=$ROOT/data/longdep_qa
 cd "${CODE_DIR:-$ROOT/code}"
 R=$ROOT/results
 nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+# A script at overrides/<job name>.sh replaces the planned tasks, so a job that is already queued
+# can be given new work without losing its place in the queue
+OVERRIDE=$ROOT/overrides/${SLURM_JOB_NAME:-none}.sh
+if [ -f "$OVERRIDE" ]; then
+    echo "running $OVERRIDE $(date +%T)"
+    source "$OVERRIDE"
+    echo "override finished $(date +%T)"
+    exit
+fi
 IFS=, read -ra JOB_GPUS <<< "${CUDA_VISIBLE_DEVICES:-0}"
 # INPUT_CHUNK lowers the tokens read per forward pass, for cards with little free memory
 CHUNK_ARGS=${INPUT_CHUNK:+--input-chunk-tokens $INPUT_CHUNK}

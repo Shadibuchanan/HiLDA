@@ -95,6 +95,7 @@ def test_the_study_command_adapts_refined_maps_then_holds_out_and_resumes(tmp_pa
     monkeypatch.setattr(refine, 'DISTILLER_TOKENS', 4)
     monkeypatch.setattr(refine, 'CARTOGRAPHER_TOKENS', 4)
     monkeypatch.setattr(refine, 'LOCATE_TOKENS', 4)
+    monkeypatch.setattr(refine, 'SURVEY_TOKENS', 4)
     tok = tokenizer(SMOL)
     model_dir = tmp_path / 'tiny'
     tiny_llama(len(tok)).save_pretrained(model_dir)
