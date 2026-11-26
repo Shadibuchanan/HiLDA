@@ -156,10 +156,11 @@ def test_the_text_step_can_be_kept_for_attempts_that_struggled(tmp_path, monkeyp
     main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2', '--shard', '1/2',
           '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32', '--filler', 'offline',
           '--systems', 'refined_flat', '--frozen-views', '', '--review', 'always', '--text-step', 'trouble',
-          '--out', str(out)])
+          '--locate', 'trouble', '--out', str(out)])
 
     rows = [json.loads(line) for line in out.read_text().splitlines()]
-    assert len(rows) == 12 and all(r['text_step'] == 'trouble' for r in rows)
+    assert len(rows) == 12 and all(r['text_step'] == 'trouble' and r['locate'] == 'trouble' for r in rows)
+    assert all(0 <= r['n_located_by_scout'] <= 4 for r in rows)
     assert all(r['n_reviews'] == 4 and r['n_distilled'] == 0 for r in rows)
     assert all(r['scout_reads_total'] > 0 and r['refine_reads_total'] == 0 for r in rows)
 

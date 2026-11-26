@@ -10,7 +10,9 @@ only the held-out questions. Maps start from the same extractive entries and res
 with the whole document visible from its own cache). `--review trouble` reviews only attempts
 that visibly struggled, and `always` reviews every adaptation question. `--text-step trouble`
 runs PEEK's Distiller and Cartographer only on the reviewed attempts that struggled, so the
-others cost the scout's reads alone.
+others cost the scout's reads alone. `--locate trouble` goes further on those attempts: when the
+reader copied sentences that are in the document, they stand as the evidence and the scout is
+not asked to locate it.
 
 `--nominate` adds a second held-out answer from each map system, named like `static_flat+nominate`.
 Before it, the reader names the chunks the question needs with the whole document visible, and
@@ -55,6 +57,9 @@ def parse_args(argv=None):
     p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
     p.add_argument('--text-step', choices=('always', 'trouble'), default='always',
                    help="which reviewed attempts PEEK's Distiller and Cartographer run on")
+    p.add_argument('--locate', choices=('always', 'trouble'), default='always',
+                   help='which reviewed attempts the scout locates the evidence for; under trouble the '
+                        'sentences a calm attempt copied are the evidence')
     p.add_argument('--no-survey', action='store_true',
                    help='the scout only locates the evidence for each question and never copies other facts of that kind')
     p.add_argument('--nominate', action='store_true',
@@ -111,7 +116,7 @@ def main(argv=None):
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
-                'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'survey': not args.no_survey, **attention_layout(model)}
+                'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'locate': args.locate, 'survey': not args.no_survey, **attention_layout(model)}
 
     def row_name(system, view, nominate):
         # a row answered under an extra view, or with chunks named first, is its own system,
@@ -190,7 +195,8 @@ def main(argv=None):
                     troubled = refine.needs_review(trace)
                     reviewed = args.review == 'always' or troubled
                     if reviewed:
-                        refine.update(state, question, trace, chunks, distill=troubled or args.text_step == 'always')
+                        refine.update(state, question, trace, chunks, distill=troubled or args.text_step == 'always',
+                                      reader_evidence=args.locate == 'trouble' and not troubled)
                     rows.append({**row, 'reviewed': reviewed})
                 rows += [answer(question, system, state.cmap, view, nominate, phase='heldout')[1]
                          for view, nominate in args.heldout_variants for question in held]
@@ -204,6 +210,7 @@ def main(argv=None):
                     scout_prefill_tokens=len(scout_session.prefix.ids) if scout and scout_engine is not engine else 0,
                     n_reviews=len(state.log), n_surveys=sum(bool(u['surveyed']) for u in state.log),
                     n_distilled=sum(u['distilled'] for u in state.log),
+                    n_located_by_scout=sum(u['located_by'] == 'scout' for u in state.log),
                 )
                 write([{**row, **cost} for row in rows])
                 maps_sink.write(json.dumps(dict(

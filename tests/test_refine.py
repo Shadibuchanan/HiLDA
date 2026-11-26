@@ -237,6 +237,24 @@ def test_a_scout_names_the_chunks_a_question_needs_and_the_question_carries_them
     assert refine.hinted(QUESTION, []) is QUESTION
 
 
+def test_sentences_the_reader_copied_can_stand_as_the_evidence_without_a_locate_call():
+    chunks = make_chunks()
+    scout = Scripted(located=f'Magic Chunk 6: "{FACT}"', surveyed=f'Magic Chunk 11: "{OTHER}"')
+    state = refine.start(make_map(chunks), Scripted(), count, scout=scout)
+
+    record = refine.update(state, QUESTION, make_trace([2, 6], 'Zozaer', TRANSCRIPT), chunks,
+                           distill=False, reader_evidence=True)
+
+    assert record['located'] == [[6, FACT]] and record['located_by'] == 'reader'
+    assert not any(p.startswith('A reader tried') for p in scout.prompts)
+    assert record['surveyed'] == [[11, OTHER]] and record['indexed'] == 2
+
+    silent = refine.update(state, QUESTION, make_trace([2], None, 'I could not find it.', 'max_tokens'), chunks,
+                           distill=False, reader_evidence=True)
+    assert silent['located_by'] == 'scout' and silent['located'] == [[6, FACT]]
+    assert sum(p.startswith('A reader tried') for p in scout.prompts) == 1
+
+
 def test_long_sentences_are_cut_short_in_the_roadmap_and_the_budget_still_holds():
     words = ' '.join(f'word{i}' for i in range(40))
     assert refine._entry(4, words) == 'Magic Chunk 4: ' + ' '.join(f'word{i}' for i in range(24)) + ' ...'

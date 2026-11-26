@@ -171,14 +171,19 @@ def needs_review(trace: Trace) -> bool:
 
 
 def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence[Chunk],
-           distill: bool = True) -> dict:
+           distill: bool = True, reader_evidence: bool = False) -> dict:
     """One PEEK step after an adaptation question. Returns the record added to state.log.
 
     Without `distill` the scout's sentences still enter the roadmap, and PEEK's Distiller and
-    Cartographer are skipped.
+    Cartographer are skipped. With `reader_evidence` the sentences the reader copied stand as the
+    evidence, and the scout locates it only when the reader copied none.
     """
     quotes = copied_sentences(trace.response, chunks)
-    located = locate(state.scout, question, trace, chunks) if state.scout is not None else None
+    located, located_by = None, None
+    if state.scout is not None and reader_evidence and quotes:
+        located, located_by = quotes[:MAX_LOCATED], 'reader'
+    elif state.scout is not None:
+        located, located_by = locate(state.scout, question, trace, chunks), 'scout'
     surveyed: list[tuple[int, str]] = []
     if located:
         # evidence the map did not hold means the map is missing this kind of fact, so the scout
@@ -192,7 +197,7 @@ def update(state: RefinedMap, question: Question, trace: Trace, chunks: Sequence
     record = dict(
         question_id=question.id, opened=list(trace.focused_chunks), used_global=trace.used_global,
         answered=bool(trace.answer and trace.answer.strip()), quotes=[[c, q] for c, q in quotes],
-        located=None if located is None else [[c, q] for c, q in located],
+        located=None if located is None else [[c, q] for c, q in located], located_by=located_by,
         surveyed=[[c, q] for c, q in surveyed], indexed=indexed, distilled=distill,
         diagnosis=None, candidates=[], item_tags={}, operations=0, cartographer=None,
     )
