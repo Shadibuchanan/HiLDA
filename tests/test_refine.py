@@ -7,6 +7,7 @@ from hilda.types import Chunk, ContextMap, DirectoryPage, MapEntry, Question, Ta
 FACT = 'The ensemble Quarmemen is best known for its work on the symphony Zozaer.'
 SHARED = 'The council met again in the spring to settle the matter.'
 OTHER = 'The ensemble Brevanti is best known for its work on the symphony Lumar.'
+THIRD = 'The ensemble Calderin is best known for its work on the symphony Ostrava.'
 
 
 def count(text):
@@ -23,6 +24,8 @@ def make_chunks(n=16):
             text += SHARED + ' '
         if i == 11:
             text += OTHER + ' '
+        if i == 14:
+            text += THIRD + ' '
         chunks.append(Chunk(i, text, 0, len(text), count(text)))
     return chunks
 
@@ -47,7 +50,7 @@ class Scripted:
     """Stands in for the model: one reply for the Distiller prompt, one for the Cartographer prompt."""
 
     def __init__(self, operations=(), distiller=None, cartographer=None, located='NONE', surveyed='NONE'):
-        self.surveyed = surveyed
+        self.surveyed = [surveyed] if isinstance(surveyed, str) else list(surveyed)
         self.distiller = distiller or json.dumps(dict(diagnosis='found it', item_tags={}, cache_candidates=[
             dict(section='context_roadmap', value='where the ensemble is', transferability='x', rationale='y')]))
         self.cartographer = cartographer or json.dumps(dict(reasoning='keep locations', operations=list(operations)))
@@ -61,7 +64,7 @@ class Scripted:
         if prompt.startswith('A reader tried'):
             return self.located
         if prompt.startswith('These sentences'):
-            return self.surveyed
+            return self.surveyed.pop(0) if self.surveyed else 'NONE'
         return self.distiller if prompt.startswith('You are an expert analyst') else self.cartographer
 
 
@@ -179,13 +182,29 @@ def test_a_survey_copies_other_facts_of_the_same_kind_once_and_indexes_them_in_t
     assert scout.prompts[1].startswith('These sentences') and f'Magic Chunk 6: "{FACT}"' in scout.prompts[1]
 
     again = refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks)
-    assert again['surveyed'] == [] and again['indexed'] == 0 and len(scout.prompts) == 3
+    assert again['surveyed'] == [] and again['indexed'] == 0 and len(scout.prompts) == 4
 
     located_only = Scripted(located=f'Magic Chunk 6: "{FACT}"')
     plain = refine.start(make_map(chunks), Scripted(), count, scout=located_only, survey=False)
     record = refine.update(plain, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
     assert record['surveyed'] == [] and len(located_only.prompts) == 1
     assert plain.cmap.notes == f'Context roadmap:\n- Magic Chunk 6: {FACT}'
+
+
+def test_a_survey_asks_again_with_what_it_found_until_a_round_adds_nothing():
+    chunks = make_chunks()
+    scout = Scripted(located=f'Magic Chunk 6: "{FACT}"',
+                     surveyed=[f'Magic Chunk 11: "{OTHER}"', f'Magic Chunk 14: "{THIRD}"\nMagic Chunk 11: "{OTHER}"',
+                               f'Magic Chunk 11: "{OTHER}"', 'never asked'])
+    state = refine.start(make_map(chunks), Scripted(), count, scout=scout)
+
+    record = refine.update(state, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
+
+    assert record['surveyed'] == [[11, OTHER], [14, THIRD]] and record['indexed'] == 3
+    first, second, third = scout.prompts[1:]
+    assert 'found already' not in first
+    assert second.endswith('These were found already, so leave them out:\nMagic Chunk 11: The ensemble Brevanti is best known for its work on ...')
+    assert 'Magic Chunk 14: The ensemble Calderin' in third and scout.surveyed == ['never asked']
 
 
 def test_long_sentences_are_cut_short_in_the_roadmap_and_the_budget_still_holds():

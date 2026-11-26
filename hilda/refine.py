@@ -32,6 +32,8 @@ CARTOGRAPHER_TOKENS = 500
 LOCATE_TOKENS = 160
 SURVEY_TOKENS = 600
 MAX_SURVEYED = 20
+SURVEY_ROUNDS = 3
+KNOWN_WORDS = 10
 INDEX_WORDS = 24
 TRANSCRIPT_CHARS = 6000
 MIN_QUOTE_WORDS = 6
@@ -56,6 +58,10 @@ SURVEY_PROMPT = """These sentences from the document above answered a reader's q
 Later questions will ask about other facts of the same kind. Find other sentences in the document that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
 Magic Chunk <number>: "<sentence>"
 Give at most {limit} lines and do not repeat the sentences above. If there are none, reply NONE."""
+SURVEY_KNOWN = """
+
+These were found already, so leave them out:
+{known}"""
 EVIDENCE_NOTE = """## Verified evidence
 
 The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened and say in your diagnosis where the reader went wrong. The verified sentences are already in the context roadmap with their Magic Chunk numbers, so do not propose them again. Propose a candidate only for knowledge the roadmap does not hold yet.
@@ -211,8 +217,18 @@ def survey(scout: TextModel, located: Sequence[tuple[int, str]], chunks: Sequenc
     frequent words can miss entirely. One question's evidence shows the scout what kind that is.
     """
     evidence = '\n'.join(f'Magic Chunk {c}: "{q}"' for c, q in located)
-    reply = scout(SURVEY_PROMPT.format(evidence=evidence, limit=MAX_SURVEYED), SURVEY_TOKENS)
-    return [pair for pair in _verified(reply, chunks) if pair not in located][:MAX_SURVEYED]
+    found: list[tuple[int, str]] = []
+    # one reply rarely lists every fact of a long document, so the scout is asked again with what
+    # it found until a round adds nothing; the earlier finds are shown cut short to keep the prompt small
+    for _ in range(SURVEY_ROUNDS):
+        known = '\n'.join(_entry(c, q, KNOWN_WORDS) for c, q in found)
+        prompt = SURVEY_PROMPT.format(evidence=evidence, limit=MAX_SURVEYED - len(found))
+        reply = scout(prompt + (SURVEY_KNOWN.format(known=known) if found else ''), SURVEY_TOKENS)
+        new = [pair for pair in _verified(reply, chunks) if pair not in located and pair not in found]
+        found += new[:MAX_SURVEYED - len(found)]
+        if not new or len(found) == MAX_SURVEYED:
+            break
+    return found
 
 
 def index(policy, found: Sequence[tuple[int, str]]) -> int:
@@ -231,9 +247,9 @@ def index(policy, found: Sequence[tuple[int, str]]) -> int:
     return len(entries)
 
 
-def _entry(chunk_id: int, sentence: str) -> str:
+def _entry(chunk_id: int, sentence: str, limit: int = INDEX_WORDS) -> str:
     words = sentence.split()
-    return f'Magic Chunk {chunk_id}: ' + ' '.join(words[:INDEX_WORDS]) + (' ...' if len(words) > INDEX_WORDS else '')
+    return f'Magic Chunk {chunk_id}: ' + ' '.join(words[:limit]) + (' ...' if len(words) > limit else '')
 
 
 def _verified(reply: str, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
