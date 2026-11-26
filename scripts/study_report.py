@@ -18,7 +18,8 @@ import numpy as np
 from hilda.metrics import first_focus_precision
 
 N_BOOT = 2000
-ORDER = ('full', 'da', 'static_flat', 'refined_flat', 'static_hier', 'refined_hier',
+ORDER = ('full', 'da', 'static_flat', 'refined_flat', 'static_flat+nominate', 'refined_flat+nominate',
+         'static_hier', 'refined_hier',
          'static_flat@hidden', 'refined_flat@hidden', 'static_hier@hidden', 'refined_hier@hidden')
 
 
@@ -44,7 +45,7 @@ def load(patterns: list[str]) -> list[dict]:
             row['right'] = float(row['grade'] == 'correct') if row['judged'] else float(row['correct'])
             row['ffp'] = first_focus_precision(row['tag_events'], row['gold_chunks'])
             row['input_reads'] = row.get('attended_input') or _open_input_reads(row)
-            row['total_reads'] = row['attended_decode'] + row['input_reads']
+            row['total_reads'] = row['attended_decode'] + row['input_reads'] + row.get('nominate_reads', 0)
             rows[key] = row
     return list(rows.values())
 

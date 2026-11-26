@@ -219,6 +219,24 @@ def test_a_review_without_the_text_step_still_indexes_what_the_scout_found():
     assert len(analyst.prompts) == 2 and record['distilled'] and record['operations'] == 1
 
 
+def test_a_scout_names_the_chunks_a_question_needs_and_the_question_carries_them():
+    chunks = make_chunks()
+    prompts = []
+
+    def scout(prompt, max_new_tokens):
+        prompts.append(prompt)
+        return 'Magic Chunks 6, 11, 6 and 40'
+
+    named = refine.nominate(scout, QUESTION, chunks)
+
+    assert named == [6, 11]
+    assert QUESTION.text in prompts[0] and len(prompts[0].split()) < 80
+    asked = refine.hinted(QUESTION, named)
+    assert asked.text.startswith(QUESTION.text) and asked.text.endswith('suggests opening Magic Chunks 6, 11.')
+    assert (asked.id, asked.answers) == (QUESTION.id, QUESTION.answers)
+    assert refine.hinted(QUESTION, []) is QUESTION
+
+
 def test_long_sentences_are_cut_short_in_the_roadmap_and_the_budget_still_holds():
     words = ' '.join(f'word{i}' for i in range(40))
     assert refine._entry(4, words) == 'Magic Chunk 4: ' + ' '.join(f'word{i}' for i in range(24)) + ' ...'

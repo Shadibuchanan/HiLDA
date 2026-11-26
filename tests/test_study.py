@@ -164,6 +164,43 @@ def test_the_text_step_can_be_kept_for_attempts_that_struggled(tmp_path, monkeyp
     assert all(r['scout_reads_total'] > 0 and r['refine_reads_total'] == 0 for r in rows)
 
 
+def test_naming_chunks_first_adds_a_held_out_answer_that_pays_for_the_naming(tmp_path, monkeypatch):
+    from hilda import refine
+    from hilda.study import main
+
+    def first_chunk(scout, question, chunks):
+        scout('Which magic chunks answer this?', 2)
+        return [chunks[0].id]
+
+    monkeypatch.setattr(refine, 'nominate', first_chunk)
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    out = tmp_path / 'study.jsonl'
+    argv = ['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2', '--shard', '1/2',
+            '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32', '--filler', 'offline',
+            '--systems', 'full,static_flat', '--frozen-views', '', '--nominate', '--out', str(out)]
+
+    main(argv)
+
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    by_system = {}
+    for r in rows:
+        by_system.setdefault(r['system'], []).append(r)
+    counts = {name: len(group) for name, group in by_system.items()}
+    assert counts == {'full': 8, 'static_flat': 8, 'static_flat+nominate': 8}
+    plain, named = by_system['static_flat'], by_system['static_flat+nominate']
+    assert [r['question_id'] for r in named] == [r['question_id'] for r in plain]
+    assert all(r['nominated'] == [1] and r['nominate_reads'] > 0 for r in named)
+    assert all('nominate_reads' not in r for r in plain)
+    assert all(n['question_text'] == p['question_text'] and n['suffix_tokens'] > p['suffix_tokens']
+               for n, p in zip(named, plain))
+
+    main(argv)
+    assert len(out.read_text().splitlines()) == len(rows)
+
+
 def test_reading_the_input_in_small_steps_gives_the_same_answers():
     engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
     whole = engine.open_document(doc, chunks)

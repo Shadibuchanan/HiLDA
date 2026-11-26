@@ -11,6 +11,10 @@ with the whole document visible from its own cache). `--review trouble` reviews 
 that visibly struggled, and `always` reviews every adaptation question. `--text-step trouble`
 runs PEEK's Distiller and Cartographer only on the reviewed attempts that struggled, so the
 others cost the scout's reads alone.
+
+`--nominate` adds a second held-out answer from each map system, named like `static_flat+nominate`.
+Before it, the reader names the chunks the question needs with the whole document visible, and
+those chunks are suggested after the question. The row carries the reads that naming cost.
 """
 from __future__ import annotations
 
@@ -53,6 +57,9 @@ def parse_args(argv=None):
                    help="which reviewed attempts PEEK's Distiller and Cartographer run on")
     p.add_argument('--no-survey', action='store_true',
                    help='the scout only locates the evidence for each question and never copies other facts of that kind')
+    p.add_argument('--nominate', action='store_true',
+                   help='map systems also answer each held-out question with the chunks named for it '
+                        'by a call that sees the whole document')
     p.add_argument('--frozen-views', default='hidden',
                    help='extra input views, comma separated, under which map systems answer the held-out '
                         'questions again; refined maps are frozen by then')
@@ -69,6 +76,9 @@ def parse_args(argv=None):
     args.extra_views = [v for v in args.frozen_views.split(',') if v and v != args.input_view]
     if set(args.extra_views) - set(INPUT_VIEWS):
         p.error(f'unknown input views in --frozen-views; choose from {INPUT_VIEWS}')
+    # how a map system answers the held-out questions: (input view, chunks named first)
+    args.heldout_variants = [(args.input_view, False), *((view, False) for view in args.extra_views),
+                             *([(args.input_view, True)] if args.nominate else [])]
     args.paired = True
     return args
 
@@ -103,6 +113,12 @@ def main(argv=None):
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
                 'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'survey': not args.no_survey, **attention_layout(model)}
 
+    def row_name(system, view, nominate):
+        # a row answered under an extra view, or with chunks named first, is its own system,
+        # named like static_flat@hidden or static_flat+nominate
+        name = system.name if view == args.input_view else f'{system.name}@{view}'
+        return name + '+nominate' if nominate else name
+
     with out.open('a', encoding='utf-8') as sink, maps_out.open('a', encoding='utf-8') as maps_sink:
         def write(rows):
             sink.write(''.join(json.dumps(row) + '\n' for row in rows))
@@ -111,8 +127,8 @@ def main(argv=None):
         for doc in DATASETS[args.dataset](args, count_tokens)[shard::n_shards]:
             adapt, held, group = study_split(doc, args.seed)
             needed = {(doc.id, q.id, s.name) for s in systems for q in ((*adapt, *held) if s.refined else held)}
-            needed |= {(doc.id, q.id, f'{s.name}@{view}') for s in systems if s.protocol is Protocol.MAP
-                       for view in args.extra_views for q in held}
+            needed |= {(doc.id, q.id, row_name(s, view, nominate)) for s in systems if s.protocol is Protocol.MAP
+                       for view, nominate in args.heldout_variants for q in held}
             if needed <= done:
                 continue
             chunks = chunk_document(doc, encode)
@@ -127,11 +143,23 @@ def main(argv=None):
                         'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
 
-            def answer(question, system, cmap, view=None, **extra):
-                # a row answered under an extra view is its own system, named like static_flat@hidden
+            named = {}
+
+            def nominated(question):
+                # one call per question, shared by every system that answers with its chunks
+                if question.id not in named:
+                    scout = refine.Scout(session)
+                    named[question.id] = refine.nominate(scout, question, chunks), scout.reads_used
+                return named[question.id]
+
+            def answer(question, system, cmap, view=None, nominate=False, **extra):
                 view = view or args.input_view
-                name = system.name if view == args.input_view else f'{system.name}@{view}'
-                trace = session.answer(question, system, cmap, view)
+                name = row_name(system, view, nominate)
+                asked = question
+                if nominate:
+                    ids, reads = nominated(question)
+                    asked, extra = refine.hinted(question, ids), {**extra, 'nominated': ids, 'nominate_reads': reads}
+                trace = session.answer(asked, system, cmap, view)
                 print(f'{doc.id} {question.id} {name} {extra.get("phase")}: {trace.stop_reason} '
                       f'{trace.n_generated} tokens, {trace.wall_seconds:.1f}s', flush=True)
                 row = scored_row(trace, question, chunks, {**doc_meta, 'group': group.get(question.id), **extra})
@@ -140,11 +168,10 @@ def main(argv=None):
             for system in systems:
                 if not system.refined:
                     cmap = base if system.protocol is Protocol.MAP else None
-                    for view in (args.input_view, *(args.extra_views if cmap else ())):
-                        name = system.name if view == args.input_view else f'{system.name}@{view}'
+                    for view, nominate in args.heldout_variants if cmap else args.heldout_variants[:1]:
                         for question in held:
-                            if (doc.id, question.id, name) not in done:
-                                write([answer(question, system, cmap, view, phase='heldout')[1]])
+                            if (doc.id, question.id, row_name(system, view, nominate)) not in done:
+                                write([answer(question, system, cmap, view, nominate, phase='heldout')[1]])
                     continue
                 # the map evolves across adaptation questions, so a refined system's rows for a
                 # document are written together and a killed job redoes the whole sequence
@@ -165,8 +192,8 @@ def main(argv=None):
                     if reviewed:
                         refine.update(state, question, trace, chunks, distill=troubled or args.text_step == 'always')
                     rows.append({**row, 'reviewed': reviewed})
-                rows += [answer(question, system, state.cmap, view, phase='heldout')[1]
-                         for view in (args.input_view, *args.extra_views) for question in held]
+                rows += [answer(question, system, state.cmap, view, nominate, phase='heldout')[1]
+                         for view, nominate in args.heldout_variants for question in held]
                 # analyst reads are text-only calls; scout reads are made with the document visible,
                 # on the scout's model, after one prefill of the document unless the scout is the reader
                 cost = dict(

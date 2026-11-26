@@ -58,6 +58,13 @@ SURVEY_PROMPT = """These sentences from the document above answered a reader's q
 Later questions will ask about other facts of the same kind. Only Magic Chunks {first} to {last} of the document are shown above. Find the sentences in them that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
 Magic Chunk <number>: "<sentence>"
 Give at most {limit} lines and do not repeat the sentences above. If there are none, reply NONE."""
+NOMINATE_TOKENS = 24
+MAX_NOMINATED = 6
+NOMINATE_PROMPT = """Question:
+{question}
+
+Which magic chunks of the document above hold what is needed to answer this question completely? Reply with their numbers only, separated by commas, at most {limit}. If the document does not answer the question, reply NONE."""
+HINT = 'A reviewer who read the whole document suggests opening Magic Chunks {chunks}.'
 EVIDENCE_NOTE = """## Verified evidence
 
 The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened and say in your diagnosis where the reader went wrong. The verified sentences are already in the context roadmap with their Magic Chunk numbers, so do not propose them again. Propose a candidate only for knowledge the roadmap does not hold yet.
@@ -232,6 +239,21 @@ def survey(scout: TextModel, located: Sequence[tuple[int, str]], chunks: Sequenc
         reply = scout(prompt, SURVEY_TOKENS, chunks=[c.id for c in window])
         found += [pair for pair in _verified(reply, window) if pair not in located and pair not in found]
     return found[:MAX_SURVEYED]
+
+
+def nominate(scout: TextModel, question: Question, chunks: Sequence[Chunk]) -> list[int]:
+    """Chunks the scout names as needed for a question no reader has tried yet."""
+    reply = scout(NOMINATE_PROMPT.format(question=question.text.strip(), limit=MAX_NOMINATED), NOMINATE_TOKENS)
+    known = {c.id for c in chunks}
+    named = (int(n) for n in re.findall(r'\d+', reply))
+    return list(dict.fromkeys(i for i in named if i in known))[:MAX_NOMINATED]
+
+
+def hinted(question: Question, nominated: Sequence[int]) -> Question:
+    """The question followed by the chunks a scout named for it, or unchanged when it named none."""
+    if not nominated:
+        return question
+    return replace(question, text=question.text.strip() + '\n\n' + HINT.format(chunks=_listing(nominated)))
 
 
 def index(policy, found: Sequence[tuple[int, str]]) -> int:
