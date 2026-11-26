@@ -50,7 +50,8 @@ class Scripted:
     """Stands in for the model: one reply for the Distiller prompt, one for the Cartographer prompt."""
 
     def __init__(self, operations=(), distiller=None, cartographer=None, located='NONE', surveyed='NONE'):
-        self.surveyed = [surveyed] if isinstance(surveyed, str) else list(surveyed)
+        self.surveyed = surveyed
+        self.windows = []
         self.distiller = distiller or json.dumps(dict(diagnosis='found it', item_tags={}, cache_candidates=[
             dict(section='context_roadmap', value='where the ensemble is', transferability='x', rationale='y')]))
         self.cartographer = cartographer or json.dumps(dict(reasoning='keep locations', operations=list(operations)))
@@ -58,13 +59,14 @@ class Scripted:
         self.prompts = []
         self.tokens_used = 0
 
-    def __call__(self, prompt, max_new_tokens):
+    def __call__(self, prompt, max_new_tokens, chunks=None):
         self.prompts.append(prompt)
         self.tokens_used += count(prompt)
         if prompt.startswith('A reader tried'):
             return self.located
         if prompt.startswith('These sentences'):
-            return self.surveyed.pop(0) if self.surveyed else 'NONE'
+            self.windows.append(chunks)
+            return self.surveyed
         return self.distiller if prompt.startswith('You are an expert analyst') else self.cartographer
 
 
@@ -153,7 +155,7 @@ def test_a_scout_locates_the_evidence_and_only_verified_sentences_reach_the_dist
     record = refine.update(state, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
 
     assert record['located'] == [[6, FACT], [3, SHARED]]
-    assert len(scout.prompts) == 2 and scout.prompts[0].startswith('A reader tried')
+    assert len(scout.prompts) == 5 and scout.prompts[0].startswith('A reader tried')
     assert 'It did not finish (stopped by max_tokens).' in scout.prompts[0] and len(scout.prompts[0].split()) < 120
     distiller_prompt, cartographer_prompt = analyst.prompts
     assert distiller_prompt.startswith('You are an expert analyst') and '## Verified evidence' in distiller_prompt
@@ -182,7 +184,7 @@ def test_a_survey_copies_other_facts_of_the_same_kind_once_and_indexes_them_in_t
     assert scout.prompts[1].startswith('These sentences') and f'Magic Chunk 6: "{FACT}"' in scout.prompts[1]
 
     again = refine.update(state, QUESTION, make_trace([6], 'Zozaer', TRANSCRIPT), chunks)
-    assert again['surveyed'] == [] and again['indexed'] == 0 and len(scout.prompts) == 4
+    assert again['surveyed'] == [] and again['indexed'] == 0 and len(scout.prompts) == 6
 
     located_only = Scripted(located=f'Magic Chunk 6: "{FACT}"')
     plain = refine.start(make_map(chunks), Scripted(), count, scout=located_only, survey=False)
@@ -191,20 +193,16 @@ def test_a_survey_copies_other_facts_of_the_same_kind_once_and_indexes_them_in_t
     assert plain.cmap.notes == f'Context roadmap:\n- Magic Chunk 6: {FACT}'
 
 
-def test_a_survey_asks_again_with_what_it_found_until_a_round_adds_nothing():
+def test_a_survey_reads_the_document_a_window_of_chunks_at_a_time():
     chunks = make_chunks()
-    scout = Scripted(located=f'Magic Chunk 6: "{FACT}"',
-                     surveyed=[f'Magic Chunk 11: "{OTHER}"', f'Magic Chunk 14: "{THIRD}"\nMagic Chunk 11: "{OTHER}"',
-                               f'Magic Chunk 11: "{OTHER}"', 'never asked'])
+    scout = Scripted(located=f'Magic Chunk 6: "{FACT}"', surveyed=f'Magic Chunk 11: "{OTHER}"\nMagic Chunk 14: "{THIRD}"')
     state = refine.start(make_map(chunks), Scripted(), count, scout=scout)
 
     record = refine.update(state, QUESTION, make_trace([2], None, 'nothing useful', 'max_tokens'), chunks)
 
     assert record['surveyed'] == [[11, OTHER], [14, THIRD]] and record['indexed'] == 3
-    first, second, third = scout.prompts[1:]
-    assert 'found already' not in first
-    assert second.endswith('These were found already, so leave them out:\nMagic Chunk 11: The ensemble Brevanti is best known for its work on ...')
-    assert 'Magic Chunk 14: The ensemble Calderin' in third and scout.surveyed == ['never asked']
+    assert scout.windows == [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]
+    assert 'Only Magic Chunks 9 to 12 of the document are shown above.' in scout.prompts[3]
 
 
 def test_long_sentences_are_cut_short_in_the_roadmap_and_the_budget_still_holds():

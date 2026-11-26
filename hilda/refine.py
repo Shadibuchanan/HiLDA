@@ -30,10 +30,10 @@ NOTES_BUDGET = 1024
 DISTILLER_TOKENS = 700
 CARTOGRAPHER_TOKENS = 500
 LOCATE_TOKENS = 160
-SURVEY_TOKENS = 600
+SURVEY_TOKENS = 300
 MAX_SURVEYED = 20
-SURVEY_ROUNDS = 3
-KNOWN_WORDS = 10
+SURVEY_WINDOW = 4
+SURVEY_LINES = 6
 INDEX_WORDS = 24
 TRANSCRIPT_CHARS = 6000
 MIN_QUOTE_WORDS = 6
@@ -55,13 +55,9 @@ Give at most three lines. If the document does not answer the question, reply NO
 SURVEY_PROMPT = """These sentences from the document above answered a reader's question:
 {evidence}
 
-Later questions will ask about other facts of the same kind. Find other sentences in the document that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
+Later questions will ask about other facts of the same kind. Only Magic Chunks {first} to {last} of the document are shown above. Find the sentences in them that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
 Magic Chunk <number>: "<sentence>"
 Give at most {limit} lines and do not repeat the sentences above. If there are none, reply NONE."""
-SURVEY_KNOWN = """
-
-These were found already, so leave them out:
-{known}"""
 EVIDENCE_NOTE = """## Verified evidence
 
 The navigation facts end with evidence located by a reviewer who can see the whole document. Each sentence was checked against the chunk it is listed under, so these locations are reliable. Compare them with the chunks the reader opened and say in your diagnosis where the reader went wrong. The verified sentences are already in the context roadmap with their Magic Chunk numbers, so do not propose them again. Propose a candidate only for knowledge the roadmap does not hold yet.
@@ -88,8 +84,8 @@ class Scout:
         self.tokens_used = 0
         self.reads_used = 0
 
-    def __call__(self, prompt: str, max_new_tokens: int) -> str:
-        reply, tokens, reads = self.session.ask(prompt, max_new_tokens)
+    def __call__(self, prompt: str, max_new_tokens: int, chunks: Sequence[int] | None = None) -> str:
+        reply, tokens, reads = self.session.ask(prompt, max_new_tokens, chunks)
         self.tokens_used += tokens
         self.reads_used += reads
         return reply
@@ -218,17 +214,14 @@ def survey(scout: TextModel, located: Sequence[tuple[int, str]], chunks: Sequenc
     """
     evidence = '\n'.join(f'Magic Chunk {c}: "{q}"' for c, q in located)
     found: list[tuple[int, str]] = []
-    # one reply rarely lists every fact of a long document, so the scout is asked again with what
-    # it found until a round adds nothing; the earlier finds are shown cut short to keep the prompt small
-    for _ in range(SURVEY_ROUNDS):
-        known = '\n'.join(_entry(c, q, KNOWN_WORDS) for c, q in found)
-        prompt = SURVEY_PROMPT.format(evidence=evidence, limit=MAX_SURVEYED - len(found))
-        reply = scout(prompt + (SURVEY_KNOWN.format(known=known) if found else ''), SURVEY_TOKENS)
-        new = [pair for pair in _verified(reply, chunks) if pair not in located and pair not in found]
-        found += new[:MAX_SURVEYED - len(found)]
-        if not new or len(found) == MAX_SURVEYED:
-            break
-    return found
+    # one reply over a long document leaves facts out, so the scout reads the document a few
+    # chunks at a time; a call reads only its window, so the sweep costs no more than one pass
+    for start in range(0, len(chunks), SURVEY_WINDOW):
+        window = chunks[start:start + SURVEY_WINDOW]
+        prompt = SURVEY_PROMPT.format(evidence=evidence, first=window[0].id, last=window[-1].id, limit=SURVEY_LINES)
+        reply = scout(prompt, SURVEY_TOKENS, chunks=[c.id for c in window])
+        found += [pair for pair in _verified(reply, window) if pair not in located and pair not in found]
+    return found[:MAX_SURVEYED]
 
 
 def index(policy, found: Sequence[tuple[int, str]]) -> int:
@@ -247,9 +240,9 @@ def index(policy, found: Sequence[tuple[int, str]]) -> int:
     return len(entries)
 
 
-def _entry(chunk_id: int, sentence: str, limit: int = INDEX_WORDS) -> str:
+def _entry(chunk_id: int, sentence: str) -> str:
     words = sentence.split()
-    return f'Magic Chunk {chunk_id}: ' + ' '.join(words[:limit]) + (' ...' if len(words) > limit else '')
+    return f'Magic Chunk {chunk_id}: ' + ' '.join(words[:INDEX_WORDS]) + (' ...' if len(words) > INDEX_WORDS else '')
 
 
 def _verified(reply: str, chunks: Sequence[Chunk]) -> list[tuple[int, str]]:
