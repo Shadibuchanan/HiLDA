@@ -132,6 +132,54 @@ def heldout_table(rows: list[dict], rng) -> list[str]:
     return lines
 
 
+def failed(row: dict) -> bool:
+    """True when an attempt's failure shows without a gold answer: it gave no answer, or the loop
+    check or the token limit stopped it."""
+    return not (row.get('answer') or '').strip() or row['stop_reason'] in ('loop', 'max_tokens')
+
+
+def retried(rows: list[dict]) -> list[dict]:
+    """Held-out rows of every system but full attention, as they would be if each failed attempt
+    were answered again with full attention. The new rows are named like `refined_flat+full`.
+
+    The retry is the logged full-attention row for the same question. Decoding is greedy and every
+    question starts from the same cached document, so running it again would repeat that row. Its
+    reads are added to those of the failed attempt.
+    """
+    held = [r for r in rows if r.get('phase', 'heldout') == 'heldout']
+    full = {(r['doc_id'], r['question_id']): r for r in held if r['system'] == 'full'}
+    out = []
+    for r in held:
+        again = full.get((r['doc_id'], r['question_id']))
+        if r['system'] == 'full' or again is None:
+            continue
+        retry = failed(r)
+        out.append({**r, 'system': r['system'] + '+full', 'retried': retry,
+                    'right': again['right'] if retry else r['right'],
+                    'total_reads': r['total_reads'] + (again['total_reads'] if retry else 0)})
+    return out
+
+
+def retry_table(rows: list[dict], rng) -> list[str]:
+    held = [r for r in rows if r.get('phase', 'heldout') == 'heldout']
+    full = {(r['doc_id'], r['question_id']): r for r in held if r['system'] == 'full'}
+    again = retried(rows)
+    lines = ['| System | Questions | Accuracy alone | Total reads vs full alone | Retried | Accuracy with retry | Total reads vs full with retry |',
+             '|---|---|---|---|---|---|---|']
+    for system in systems_in(held):
+        alone = [r for r in held if r['system'] == system and (r['doc_id'], r['question_id']) in full]
+        both = [r for r in again if r['system'] == system + '+full']
+        cells = [f'| {system}', str(len(alone)), fmt(mean_ci(by_doc(alone, lambda r: r['right']), rng)),
+                 fmt(ratio_ci(alone, full, 'total_reads', rng))]
+        if both:
+            cells += [str(sum(r['retried'] for r in both)), fmt(mean_ci(by_doc(both, lambda r: r['right']), rng)),
+                      fmt(ratio_ci(both, full, 'total_reads', rng))]
+        else:
+            cells += ['n/a'] * 3
+        lines.append(' | '.join(cells) + ' |')
+    return lines
+
+
 def refinement_effect(rows: list[dict], rng) -> list[str]:
     held = [r for r in rows if r.get('phase', 'heldout') == 'heldout']
     groups = sorted({r.get('group') or 'all' for r in held})
@@ -239,6 +287,8 @@ def main(argv=None):
         print('\n'.join(heldout_table(part, rng)))
         print('\n### Refinement effect on held-out questions\n')
         print('\n'.join(refinement_effect(part, rng)))
+        print('\n### Retrying failed attempts with full attention\n')
+        print('\n'.join(retry_table(part, rng)))
         print('\n### Cost per question and break-even\n')
         print('\n'.join(cost_recovery(part)))
     print('\n### Refinement steps\n')
