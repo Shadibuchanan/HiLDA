@@ -47,7 +47,8 @@ def build_map(chunks: Sequence[Chunk], describer: Describer, count_tokens: Count
 def render_page(page: DirectoryPage) -> str:
     lines = [_labelled(f'Directory page {page.id}', page.description)]
     for entry in page.entries:
-        line = _labelled(f'- Magic Chunk {entry.chunk_id}', entry.description)
+        # not the heading a chunk has in the document, or a reader takes this line for the chunk's text
+        line = _labelled(f'- About chunk {entry.chunk_id}', entry.description)
         if entry.aliases:
             line += f' (aliases: {"; ".join(entry.aliases)})'
         lines.append(line)

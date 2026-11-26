@@ -43,7 +43,7 @@ def count(text):
 
 
 def chunk_ids_in(text):
-    return {int(m) for m in re.findall(r'Magic Chunk (\d+)', text)}
+    return {int(m) for m in re.findall(r'About chunk (\d+)', text)}
 
 
 @pytest.mark.parametrize('n_chunks', [8, 16, 32])
