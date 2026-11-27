@@ -32,7 +32,7 @@ import torch
 
 from hilda import refine
 from hilda.chunking import chunk_document
-from hilda.data import study_split
+from hilda.data import join_documents, study_split
 from hilda.engine import INPUT_VIEWS, Engine
 from hilda.maps import READ_PAGE_BUDGET, ExtractiveDescriber, ReadingDescriber, TextGenerator, build_map
 from hilda.prompt import PROMPT_VERSION
@@ -52,6 +52,8 @@ def parse_args(argv=None):
     p.add_argument('--shard', default='0/1', help='K/N runs every Nth document starting at K')
     p.add_argument('--first-doc', type=int, default=0,
                    help='leave out this many documents from the start, so a later run reads only new ones')
+    p.add_argument('--join', type=int, default=1,
+                   help='put this many documents in a row into one cache, each question still about one of them')
     p.add_argument('--hold-out-all', action='store_true',
                    help='hold out every question of a document; only for runs without a learned map, '
                         'which have no use for adaptation questions')
@@ -129,7 +131,7 @@ def main(argv=None):
     shard, n_shards = (int(x) for x in args.shard.split('/'))
     run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
-                'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'locate': args.locate, 'survey': not args.no_survey, **attention_layout(model)}
+                'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'locate': args.locate, 'survey': not args.no_survey, 'join': args.join, **attention_layout(model)}
 
     def row_name(system, view, nominate):
         # a row answered under an extra view, or with chunks named first, is its own system,
@@ -142,7 +144,8 @@ def main(argv=None):
             sink.write(''.join(json.dumps(row) + '\n' for row in rows))
             sink.flush()
 
-        for doc in DATASETS[args.dataset](args, count_tokens)[args.first_doc:][shard::n_shards]:
+        docs = DATASETS[args.dataset](args, count_tokens)[args.first_doc:]
+        for doc in (join_documents(docs, args.join) if args.join > 1 else docs)[shard::n_shards]:
             adapt, held, group = study_split(doc, args.seed)
             if args.hold_out_all:
                 adapt, held = [], [*adapt, *held]

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 
 from hilda.types import Document, Question
+
+JOIN_SEPARATOR = '\n\n'
 
 
 def _unit(seed: int, key: str) -> float:
@@ -19,6 +22,25 @@ def split_documents(docs: list[Document], dev_fraction: float, seed: int) -> tup
     dev = [d for d in docs if is_dev(d.id, dev_fraction, seed)]
     held = [d for d in docs if not is_dev(d.id, dev_fraction, seed)]
     return dev, held
+
+
+def join_documents(docs: list[Document], n: int) -> list[Document]:
+    """Every n documents in a row as one document holding all of their texts and questions.
+
+    Stands for a cache that holds several documents at once, where a question is about one of them.
+    Documents left over at the end are dropped, so every joined document holds exactly n.
+    """
+    joined = []
+    for i in range(0, len(docs) - n + 1, n):
+        group, questions, start = docs[i:i + n], [], 0
+        for doc in group:
+            questions += [replace(q, evidence=tuple((a + start, b + start) for a, b in q.evidence))
+                          for q in doc.questions]
+            start += len(doc.text) + len(JOIN_SEPARATOR)
+        meta = {'joined': [d.id for d in group], 'bucket': '+'.join(str(d.meta.get('bucket')) for d in group)}
+        joined.append(Document('+'.join(d.id for d in group), ' / '.join(d.title for d in group),
+                               JOIN_SEPARATOR.join(d.text for d in group), tuple(questions), group[0].source, meta))
+    return joined
 
 
 def split_questions(doc: Document, n_adapt: int, seed: int) -> tuple[tuple[Question, ...], tuple[Question, ...]]:

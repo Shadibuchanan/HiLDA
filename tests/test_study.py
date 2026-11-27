@@ -4,7 +4,7 @@ import json
 import pytest
 import torch
 
-from hilda.data import make_document, study_split
+from hilda.data import join_documents, make_document, study_split
 from hilda.data.synthetic import offline_filler
 from hilda.prompt import build_suffix
 from hilda.types import SYSTEMS, Protocol
@@ -53,6 +53,21 @@ def test_documents_without_chains_split_their_questions_in_half():
     adapt, held, group = study_split(doc)
     assert len(adapt) == 4 and len(held) == 4
     assert set(group.values()) == {'unpaired'}
+
+
+def test_joined_documents_keep_every_question_with_its_evidence_in_place():
+    docs = [make_document(seed, 4000, 8, offline_filler(80, seed)) for seed in (3, 4, 5, 6, 7)]
+
+    first, second = join_documents(docs, 2)
+
+    assert first.id == f'{docs[0].id}+{docs[1].id}' and second.id == f'{docs[2].id}+{docs[3].id}'
+    for joined, pair in ((first, docs[:2]), (second, docs[2:4])):
+        assert all(doc.text in joined.text for doc in pair)
+        originals = [(doc, q) for doc in pair for q in doc.questions]
+        assert [q.id for q in joined.questions] == [q.id for _, q in originals]
+        for moved, (doc, q) in zip(joined.questions, originals):
+            assert q.evidence and len(moved.evidence) == len(q.evidence)
+            assert ([joined.text[a:b] for a, b in moved.evidence] == [doc.text[a:b] for a, b in q.evidence])
 
 
 def test_a_map_system_reading_its_input_hidden_never_depends_on_chunk_content():
@@ -241,6 +256,31 @@ def test_a_later_run_can_leave_out_the_documents_an_earlier_run_read(tmp_path):
 
     assert len(docs[0]) == 3
     assert docs[1] == docs[0][1:]
+
+
+def test_a_run_can_hold_several_documents_in_one_cache(tmp_path):
+    from hilda.study import main
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    rows = {}
+    for join in (1, 2):
+        out = tmp_path / f'join{join}.jsonl'
+        main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
+              '--join', str(join), '--hold-out-all', '--max-new-tokens', '4', '--device', 'cpu',
+              '--dtype', 'float32', '--filler', 'offline', '--systems', 'static_flat', '--frozen-views', '',
+              '--out', str(out)])
+        rows[join] = [json.loads(line) for line in out.read_text().splitlines()]
+
+    single_docs = list(dict.fromkeys(r['doc_id'] for r in rows[1]))
+    assert {r['doc_id'] for r in rows[2]} == {'+'.join(single_docs)}
+    asked = {r['question_id'] for r in rows[2]}
+    assert {r['question_id'] for r in rows[1]} <= asked
+    assert all(any(q.startswith(doc) for q in asked) for doc in single_docs)
+    assert rows[2][0]['n_chunks'] > max(r['n_chunks'] for r in rows[1])
+    assert all(r['gold_chunks'] for r in rows[2])
 
 
 def test_a_run_without_a_learned_map_can_hold_out_every_question(tmp_path):
