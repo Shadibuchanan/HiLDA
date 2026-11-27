@@ -58,12 +58,12 @@ SURVEY_PROMPT = """These sentences from the document above answered a reader's q
 Later questions will ask about other facts of the same kind. Only Magic Chunks {first} to {last} of the document are shown above. Find the sentences in them that state the same kind of fact about different names. Copy each one word for word, one per line, in this format:
 Magic Chunk <number>: "<sentence>"
 Give at most {limit} lines and do not repeat the sentences above. If there are none, reply NONE."""
-NOMINATE_TOKENS = 24
-MAX_NOMINATED = 6
+NOMINATE_TOKENS = 40
+MAX_NOMINATED = 8
 NOMINATE_PROMPT = """Question:
 {question}
 
-Which magic chunks of the document above hold what is needed to answer this question completely? Reply with their numbers only, separated by commas, at most {limit}. If the document does not answer the question, reply NONE."""
+Before answering, find where the document above deals with this. Go through the question part by part and name the magic chunk that holds each part, then any other magic chunk that adds to the answer. Reply with the chunk numbers only, separated by commas, at most {limit}."""
 HINT = 'A reviewer who read the whole document suggests opening Magic Chunks {chunks}.'
 EVIDENCE_NOTE = """## Verified evidence
 
