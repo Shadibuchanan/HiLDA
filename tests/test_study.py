@@ -223,6 +223,25 @@ def test_a_first_pass_map_is_built_from_the_document_cache_and_its_reads_are_rec
     assert len(rows['reader']) == len(rows['extractive']) == 8
 
 
+def test_a_later_run_can_leave_out_the_documents_an_earlier_run_read(tmp_path):
+    from hilda.study import main
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    docs = {}
+    for first in (0, 1):
+        out = tmp_path / f'from{first}.jsonl'
+        main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '3',
+              '--first-doc', str(first), '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32',
+              '--filler', 'offline', '--systems', 'static_flat', '--frozen-views', '', '--out', str(out)])
+        docs[first] = list(dict.fromkeys(json.loads(line)['doc_id'] for line in out.read_text().splitlines()))
+
+    assert len(docs[0]) == 3
+    assert docs[1] == docs[0][1:]
+
+
 def test_reading_the_input_in_small_steps_gives_the_same_answers():
     engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
     whole = engine.open_document(doc, chunks)

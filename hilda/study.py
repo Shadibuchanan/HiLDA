@@ -50,6 +50,8 @@ def parse_args(argv=None):
     p.add_argument('--lengths', default='16000,32000,64000')
     p.add_argument('--docs', type=int, default=20, help='documents per length (synthetic) or in total (loogle)')
     p.add_argument('--shard', default='0/1', help='K/N runs every Nth document starting at K')
+    p.add_argument('--first-doc', type=int, default=0,
+                   help='leave out this many documents from the start, so a later run reads only new ones')
     p.add_argument('--split', choices=('dev', 'eval'), default='eval')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--loogle-path', default=None)
@@ -135,7 +137,7 @@ def main(argv=None):
             sink.write(''.join(json.dumps(row) + '\n' for row in rows))
             sink.flush()
 
-        for doc in DATASETS[args.dataset](args, count_tokens)[shard::n_shards]:
+        for doc in DATASETS[args.dataset](args, count_tokens)[args.first_doc:][shard::n_shards]:
             adapt, held, group = study_split(doc, args.seed)
             needed = {(doc.id, q.id, s.name) for s in systems for q in ((*adapt, *held) if s.refined else held)}
             needed |= {(doc.id, q.id, row_name(s, view, nominate)) for s in systems if s.protocol is Protocol.MAP
