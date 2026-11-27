@@ -1,6 +1,7 @@
 import copy
 import json
 
+import pytest
 import torch
 
 from hilda.data import make_document, study_split
@@ -240,6 +241,30 @@ def test_a_later_run_can_leave_out_the_documents_an_earlier_run_read(tmp_path):
 
     assert len(docs[0]) == 3
     assert docs[1] == docs[0][1:]
+
+
+def test_a_run_without_a_learned_map_can_hold_out_every_question(tmp_path):
+    from hilda.study import main, parse_args
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    runs = {}
+    for flag in ((), ('--hold-out-all',)):
+        out = tmp_path / f'run{len(flag)}.jsonl'
+        main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '1',
+              '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32', '--filler', 'offline',
+              '--systems', 'static_flat', '--frozen-views', '', *flag, '--out', str(out)])
+        runs[bool(flag)] = [json.loads(line) for line in out.read_text().splitlines()]
+
+    some, every = runs[False], runs[True]
+    assert all(r['phase'] == 'heldout' for r in every)
+    assert some[0]['n_adapt'] > 0 and every[0]['n_adapt'] == 0
+    assert len({r['question_id'] for r in every}) == len(every) == len(some) + some[0]['n_adapt']
+    assert {r['question_id'] for r in some} < {r['question_id'] for r in every}
+    with pytest.raises(SystemExit):
+        parse_args(['--model', 'm', '--systems', 'refined_flat', '--hold-out-all'])
 
 
 def test_reading_the_input_in_small_steps_gives_the_same_answers():

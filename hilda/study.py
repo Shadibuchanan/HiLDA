@@ -52,6 +52,9 @@ def parse_args(argv=None):
     p.add_argument('--shard', default='0/1', help='K/N runs every Nth document starting at K')
     p.add_argument('--first-doc', type=int, default=0,
                    help='leave out this many documents from the start, so a later run reads only new ones')
+    p.add_argument('--hold-out-all', action='store_true',
+                   help='hold out every question of a document; only for runs without a learned map, '
+                        'which have no use for adaptation questions')
     p.add_argument('--split', choices=('dev', 'eval'), default='eval')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--loogle-path', default=None)
@@ -86,6 +89,8 @@ def parse_args(argv=None):
     unknown = set(args.systems.split(',')) - set(SYSTEMS)
     if unknown:
         p.error(f'unknown systems {sorted(unknown)}; choose from {sorted(SYSTEMS)}')
+    if args.hold_out_all and any(SYSTEMS[name].refined for name in args.systems.split(',')):
+        p.error('--hold-out-all leaves no adaptation questions for a learned map')
     args.extra_views = [v for v in args.frozen_views.split(',') if v and v != args.input_view]
     if set(args.extra_views) - set(INPUT_VIEWS):
         p.error(f'unknown input views in --frozen-views; choose from {INPUT_VIEWS}')
@@ -139,6 +144,8 @@ def main(argv=None):
 
         for doc in DATASETS[args.dataset](args, count_tokens)[args.first_doc:][shard::n_shards]:
             adapt, held, group = study_split(doc, args.seed)
+            if args.hold_out_all:
+                adapt, held = [], [*adapt, *held]
             needed = {(doc.id, q.id, s.name) for s in systems for q in ((*adapt, *held) if s.refined else held)}
             needed |= {(doc.id, q.id, row_name(s, view, nominate)) for s in systems if s.protocol is Protocol.MAP
                        for view, nominate in args.heldout_variants for q in held}
