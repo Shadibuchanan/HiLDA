@@ -202,6 +202,27 @@ def test_naming_chunks_first_adds_a_held_out_answer_that_pays_for_the_naming(tmp
     assert len(out.read_text().splitlines()) == len(rows)
 
 
+def test_a_first_pass_map_is_built_from_the_document_cache_and_its_reads_are_recorded(tmp_path):
+    from hilda.study import main
+
+    tok = tokenizer(SMOL)
+    model_dir = tmp_path / 'tiny'
+    tiny_llama(len(tok)).save_pretrained(model_dir)
+    tok.save_pretrained(model_dir)
+    rows = {}
+    for describer in ('extractive', 'reader'):
+        out = tmp_path / f'{describer}.jsonl'
+        main(['--model', str(model_dir), '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2', '--shard', '1/2',
+              '--max-new-tokens', '4', '--device', 'cpu', '--dtype', 'float32', '--filler', 'offline',
+              '--systems', 'static_flat', '--frozen-views', '', '--describer', describer, '--out', str(out)])
+        rows[describer] = [json.loads(line) for line in out.read_text().splitlines()]
+
+    assert all(r['describer'] == 'extractive' and r['map_construction_reads'] == 0 for r in rows['extractive'])
+    assert all(r['describer'] == 'reader' and r['map_construction_reads'] > 0 for r in rows['reader'])
+    assert all(r['map_construction_tokens'] > 0 for r in rows['reader'])
+    assert len(rows['reader']) == len(rows['extractive']) == 8
+
+
 def test_reading_the_input_in_small_steps_gives_the_same_answers():
     engine, doc, chunks, cmap = build('gemma4', 'google/gemma-4-E2B-it')
     whole = engine.open_document(doc, chunks)

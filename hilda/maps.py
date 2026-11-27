@@ -25,7 +25,8 @@ class Describer(Protocol):
     def describe_page(self, entries: Sequence[MapEntry], chunks: Sequence[Chunk]) -> str: ...
 
 
-def build_map(chunks: Sequence[Chunk], describer: Describer, count_tokens: CountTokens) -> ContextMap:
+def build_map(chunks: Sequence[Chunk], describer: Describer, count_tokens: CountTokens,
+              page_budget: int = PAGE_BUDGET) -> ContextMap:
     tokens_before = describer.tokens_used
     entries = describer.describe_chunks(chunks)
     assert [e.chunk_id for e in entries] == [c.id for c in chunks], 'every chunk needs exactly one entry'
@@ -39,7 +40,7 @@ def build_map(chunks: Sequence[Chunk], describer: Describer, count_tokens: Count
     cmap = ContextMap(tuple(pages), (), describer.tokens_used - tokens_before)
     cmap = _fit(lambda k: _cap_root(cmap, k), lambda m: count_tokens(render_root(m)), ROOT_BUDGET)
     return replace(cmap, pages=tuple(
-        _fit(lambda k, p=page: _cap_page(p, k), lambda p: count_tokens(render_page(p)), PAGE_BUDGET)
+        _fit(lambda k, p=page: _cap_page(p, k), lambda p: count_tokens(render_page(p)), page_budget)
         for page in cmap.pages
     ))
 
@@ -234,12 +235,52 @@ class LLMDescriber:
         return first_line(self.generate(PAGE_PROMPT.format(descriptions=listing), self.max_new_tokens))
 
     def _describe_chunk(self, chunk: Chunk) -> MapEntry:
-        reply = self.generate(CHUNK_PROMPT.format(text=chunk.text), self.max_new_tokens)
-        description = reply_field(reply, 'Description') or first_line(reply)
-        candidates = (a.strip() for a in (reply_field(reply, 'Aliases') or '').split(';'))
-        lowered = chunk.text.lower()
-        aliases = tuple(dict.fromkeys(a for a in candidates if a and a.lower() in lowered))
-        return MapEntry(chunk.id, description, aliases)
+        return _entry(chunk, self.generate(CHUNK_PROMPT.format(text=chunk.text), self.max_new_tokens))
+
+
+READ_PROMPT = """Write the index entry for Magic Chunk {chunk} of the document above. A reader who cannot see the chunk will use the entry to decide whether to open it.
+
+Reply in exactly this format:
+Description: <at most {words} words naming the specific events, people, places, dates and figures the chunk states>
+Aliases: <up to {aliases} names or key terms copied exactly from the chunk, separated by semicolons>"""
+READ_PAGE_BUDGET = 768
+
+
+class ReadingDescriber:
+    """Entries written by a model that reads each chunk once from the document's own cache.
+
+    `reader` answers free text with only the named chunks of the document visible, so an entry
+    costs the reads of one chunk and not of a second pass over its text.
+    """
+
+    def __init__(self, reader, max_new_tokens: int = 128, words: int = 40, aliases: int = 6):
+        self.reader = reader
+        self.max_new_tokens = max_new_tokens
+        self.words = words
+        self.aliases = aliases
+
+    @property
+    def tokens_used(self) -> int:
+        return self.reader.tokens_used
+
+    def describe_chunks(self, chunks: Sequence[Chunk]) -> list[MapEntry]:
+        return [
+            _entry(chunk, self.reader(READ_PROMPT.format(chunk=chunk.id, words=self.words, aliases=self.aliases),
+                                      self.max_new_tokens, chunks=[chunk.id]))
+            for chunk in chunks
+        ]
+
+    def describe_page(self, entries: Sequence[MapEntry], chunks: Sequence[Chunk]) -> str:
+        return '; '.join(dict.fromkeys(a for e in entries for a in e.aliases[:2]))
+
+
+def _entry(chunk: Chunk, reply: str) -> MapEntry:
+    """The entry a model's reply describes; aliases the chunk does not contain are dropped."""
+    description = reply_field(reply, 'Description') or first_line(reply)
+    candidates = (a.strip() for a in (reply_field(reply, 'Aliases') or '').split(';'))
+    lowered = chunk.text.lower()
+    aliases = tuple(dict.fromkeys(a for a in candidates if a and a.lower() in lowered))
+    return MapEntry(chunk.id, description, aliases)
 
 
 def reply_field(reply: str, name: str) -> str | None:

@@ -14,6 +14,9 @@ others cost the scout's reads alone. `--locate trouble` goes further on those at
 reader copied sentences that are in the document, they stand as the evidence and the scout is
 not asked to locate it.
 
+`--describer reader` builds the starting map in a first pass over the document: the reader writes
+an index entry for each chunk with only that chunk visible. Rows carry the reads of that pass.
+
 `--nominate` adds a second held-out answer from each map system, named like `static_flat+nominate`.
 Before it, the reader names the chunks the question needs with the whole document visible, and
 those chunks are suggested after the question. The row carries the reads that naming cost.
@@ -31,7 +34,7 @@ from hilda import refine
 from hilda.chunking import chunk_document
 from hilda.data import study_split
 from hilda.engine import INPUT_VIEWS, Engine
-from hilda.maps import ExtractiveDescriber, TextGenerator, build_map
+from hilda.maps import READ_PAGE_BUDGET, ExtractiveDescriber, ReadingDescriber, TextGenerator, build_map
 from hilda.prompt import PROMPT_VERSION
 from hilda.run import DATASETS, attention_layout, completed, load_model, scored_row
 from hilda.types import SYSTEMS, Protocol
@@ -53,6 +56,9 @@ def parse_args(argv=None):
     p.add_argument('--filler', choices=('loogle', 'offline'), default='loogle')
     p.add_argument('--input-view', choices=INPUT_VIEWS, default='question',
                    help='how map systems read their instructions, map and question (see hilda.engine)')
+    p.add_argument('--describer', choices=('extractive', 'reader'), default='extractive',
+                   help='who writes the starting map: keywords pulled from each chunk, or the reader '
+                        'in a first pass that reads each chunk once')
     p.add_argument('--scout', default='self', help='self, a model id, or none: who reviews trajectories')
     p.add_argument('--review', choices=('trouble', 'always'), default='trouble')
     p.add_argument('--text-step', choices=('always', 'trouble'), default='always',
@@ -114,7 +120,7 @@ def main(argv=None):
         scout_engine = Engine(scout_model, scout_tokenizer, input_chunk_tokens=args.input_chunk_tokens)
         analyst = TextGenerator(scout_model, scout_tokenizer)
     shard, n_shards = (int(x) for x in args.shard.split('/'))
-    run_meta = {'model': args.model, 'describer': 'extractive', 'prompt_version': PROMPT_VERSION,
+    run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
                 'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
                 'scout': args.scout, 'review': args.review, 'text_step': args.text_step, 'locate': args.locate, 'survey': not args.no_survey, **attention_layout(model)}
 
@@ -137,15 +143,20 @@ def main(argv=None):
             if needed <= done:
                 continue
             chunks = chunk_document(doc, encode)
-            base = build_map(chunks, ExtractiveDescriber(), count_tokens)
             # the last document's cache has to be gone before the next document is read in,
             # or a long document after a long document runs out of GPU memory
             session = scout_session = scout = state = None
             gc.collect()
             torch.cuda.empty_cache()
             session = engine.open_document(doc, chunks)
+            first_pass = refine.Scout(session)
+            if args.describer == 'reader':
+                base = build_map(chunks, ReadingDescriber(first_pass), count_tokens, READ_PAGE_BUDGET)
+            else:
+                base = build_map(chunks, ExtractiveDescriber(), count_tokens)
             doc_meta = {**run_meta, 'source': doc.source, 'length_bucket': doc.meta.get('bucket'),
                         'n_chunks': len(chunks), 'map_construction_tokens': base.construction_tokens,
+                        'map_construction_reads': first_pass.reads_used,
                         'n_adapt': len(adapt), 'n_heldout': len(held)}
 
             named = {}
