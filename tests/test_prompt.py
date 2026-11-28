@@ -88,3 +88,14 @@ def test_the_quick_map_shows_the_same_directory_and_asks_for_the_answer_at_once(
     assert 'copy the relevant sentences' in careful and '<local>' in careful
     assert 'Answer from their text at once' in quick
     assert 'copy the relevant sentences' not in quick and '<local>' not in quick
+
+
+def test_a_map_that_opens_neighbours_says_so_and_changes_nothing_else(setup):
+    tok, doc, chunks, cmap = setup
+    question = doc.questions[0]
+    quick = user_message(chunks, SYSTEMS['quick_flat'], cmap, question)
+    wide = user_message(chunks, SYSTEMS['quick_reach1'], cmap, question)
+
+    named = 'Those magic chunks are visible from then on'
+    assert named in quick
+    assert wide == quick.replace(named, 'Those magic chunks and the one on each side of each of them are visible from then on')

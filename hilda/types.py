@@ -83,6 +83,9 @@ class SystemSpec:
     # answers as soon as its chunks are open, without copying sentences or writing notes first:
     # the copying is where a map answer spends twice the tokens of full attention and where it loops
     quick: bool = False
+    # a focus also opens this many chunks on each side of every chunk it names: about half of the gold
+    # chunks a quick answer never opened sit next to one it did, and opening costs no written tokens
+    reach: int = 0
 
 
 SYSTEMS: dict[str, SystemSpec] = {
@@ -93,6 +96,8 @@ SYSTEMS: dict[str, SystemSpec] = {
         SystemSpec('static_flat', Protocol.MAP, Layout.FLAT),
         SystemSpec('static_hier', Protocol.MAP, Layout.HIERARCHICAL),
         SystemSpec('quick_flat', Protocol.MAP, Layout.FLAT, quick=True),
+        SystemSpec('quick_reach1', Protocol.MAP, Layout.FLAT, quick=True, reach=1),
+        SystemSpec('quick_reach2', Protocol.MAP, Layout.FLAT, quick=True, reach=2),
         SystemSpec('refined_flat', Protocol.MAP, Layout.FLAT, refined=True),
         SystemSpec('refined_hier', Protocol.MAP, Layout.HIERARCHICAL, refined=True),
     )

@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from transformers import DynamicCache
 
-from hilda.controller import CONTROLLERS, Controller
+from hilda.controller import CONTROLLERS, Controller, with_neighbours
 from hilda.prompt import Prefix, build_prefix, build_suffix, build_text_suffix
 from hilda.types import Chunk, ContextMap, Document, Protocol, Question, SystemSpec, Trace
 
@@ -162,7 +162,8 @@ class DocumentSession:
         started = time.perf_counter()
         engine, model = self.engine, self.engine.model
         suffix = build_suffix(engine.tokenizer, len(self.prefix.ids), system, cmap, question)
-        controller = CONTROLLERS[system.protocol](self.prefix.chunk_spans, suffix.page_spans, engine.block_size)
+        controller = CONTROLLERS[system.protocol](self.prefix.chunk_spans, suffix.page_spans, engine.block_size,
+                                                  reach=system.reach)
         text = _StreamText(engine.tokenizer)
         attended, steps = Counter(), Counter()
         blocks = full = input_attended = 0
@@ -220,7 +221,8 @@ class DocumentSession:
             attended_blocks=blocks,
             full_attention_tokens=full,
             tag_events=events,
-            focused_chunks=_valid_ids(events, 'focus'),
+            # the chunks a focus made visible; the tag events keep the ids the model wrote
+            focused_chunks=with_neighbours(_valid_ids(events, 'focus'), system.reach, self.prefix.chunk_spans),
             routed_pages=_valid_ids(events, 'route'),
             used_global='global' in steps,
             wall_seconds=time.perf_counter() - started,

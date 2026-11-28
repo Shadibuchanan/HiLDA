@@ -200,6 +200,17 @@ def test_a_quick_answer_is_written_with_its_opened_chunks_still_visible():
     assert trace.steps_by_mode['focus'] >= len(engine.tokenizer.encode(answer, add_special_tokens=False)) - 1
 
 
+def test_a_focus_with_reach_logs_every_chunk_it_made_visible():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    script = '<focus magic_chunks="2"><answer> Ivo Brandt </answer>'
+    engine.model = Scripted(engine.model, engine.tokenizer.encode(script, add_special_tokens=False))
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_reach1'], cmap)
+
+    assert trace.focused_chunks == [1, 2, 3]
+    assert [e.ids for e in trace.tag_events if e.tag == 'focus' and not e.closing] == [(2,)]
+    assert trace.stop_reason == 'answer'
+
+
 def test_a_repeating_response_stops_as_a_loop():
     engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=600)
     script = engine.tokenizer.encode('Chunk 1: No.\n' * 80, add_special_tokens=False)

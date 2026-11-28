@@ -27,12 +27,17 @@ If the visible magic chunks do not contain what you need, close the block and fo
 Use at least one <focus> block, end with a <local> block committing to the final answer,
 and wrap the final answer in <answer>...</answer>."""
 
-_QUICK = f"""{_ANSWER_BELOW}
+_REACH = {0: 'Those magic chunks', 1: 'Those magic chunks and the one on each side of each of them',
+          2: 'Those magic chunks and the two on each side of each of them'}
+
+
+def _quick(reach: int) -> str:
+    return f"""{_ANSWER_BELOW}
 The magic chunks start hidden. The directory below describes every magic chunk and stays visible,
 together with the question and your response.
 A directory line says what a magic chunk is about. It is not the chunk's text.
 Start your response with <focus magic_chunks="K,M">, naming every magic chunk that can hold part of the answer.
-Those magic chunks are visible from then on, and the others stay hidden.
+{_REACH[reach]} are visible from then on, and the others stay hidden.
 Answer from their text at once. Do not copy sentences from them and do not write notes.
 If their text does not hold the answer, write a new <focus magic_chunks="..."> that names all the magic chunks you need.
 Wrap the final answer in <answer>...</answer>."""
@@ -125,7 +130,7 @@ MAP_RENDERERS: dict[Layout, Callable[[ContextMap], str] | None] = {
 
 
 def _suffix_body(system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
-    parts = [_QUICK if system.quick else INSTRUCTIONS[system.protocol, system.layout]]
+    parts = [_quick(system.reach) if system.quick else INSTRUCTIONS[system.protocol, system.layout]]
     render = MAP_RENDERERS[system.layout]
     if render is not None:
         parts.append(f'Map:\n{_point("map")}{render(cmap)}{_point("/map")}')
