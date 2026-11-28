@@ -186,6 +186,20 @@ def test_focusing_every_chunk_counts_as_global():
     assert 'global' in trace.steps_by_mode
 
 
+def test_a_quick_answer_is_written_with_its_opened_chunks_still_visible():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    answer = '<answer> Ivo Brandt </answer>'
+    script = f'<focus magic_chunks="2">{answer}'
+    engine.model = Scripted(engine.model, engine.tokenizer.encode(script, add_special_tokens=False))
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_flat'], cmap)
+
+    assert trace.stop_reason == 'answer'
+    assert trace.answer == 'Ivo Brandt'
+    assert trace.focused_chunks == [2]
+    assert not trace.used_global
+    assert trace.steps_by_mode['focus'] >= len(engine.tokenizer.encode(answer, add_special_tokens=False)) - 1
+
+
 def test_a_repeating_response_stops_as_a_loop():
     engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=600)
     script = engine.tokenizer.encode('Chunk 1: No.\n' * 80, add_special_tokens=False)

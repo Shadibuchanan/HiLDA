@@ -80,6 +80,9 @@ class SystemSpec:
     protocol: Protocol
     layout: Layout
     refined: bool = False
+    # answers as soon as its chunks are open, without copying sentences or writing notes first:
+    # the copying is where a map answer spends twice the tokens of full attention and where it loops
+    quick: bool = False
 
 
 SYSTEMS: dict[str, SystemSpec] = {
@@ -89,6 +92,7 @@ SYSTEMS: dict[str, SystemSpec] = {
         SystemSpec('da', Protocol.DA, Layout.NONE),
         SystemSpec('static_flat', Protocol.MAP, Layout.FLAT),
         SystemSpec('static_hier', Protocol.MAP, Layout.HIERARCHICAL),
+        SystemSpec('quick_flat', Protocol.MAP, Layout.FLAT, quick=True),
         SystemSpec('refined_flat', Protocol.MAP, Layout.FLAT, refined=True),
         SystemSpec('refined_hier', Protocol.MAP, Layout.HIERARCHICAL, refined=True),
     )

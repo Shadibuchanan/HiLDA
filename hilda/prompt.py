@@ -27,6 +27,16 @@ If the visible magic chunks do not contain what you need, close the block and fo
 Use at least one <focus> block, end with a <local> block committing to the final answer,
 and wrap the final answer in <answer>...</answer>."""
 
+_QUICK = f"""{_ANSWER_BELOW}
+The magic chunks start hidden. The directory below describes every magic chunk and stays visible,
+together with the question and your response.
+A directory line says what a magic chunk is about. It is not the chunk's text.
+Start your response with <focus magic_chunks="K,M">, naming every magic chunk that can hold part of the answer.
+Those magic chunks are visible from then on, and the others stay hidden.
+Answer from their text at once. Do not copy sentences from them and do not write notes.
+If their text does not hold the answer, write a new <focus magic_chunks="..."> that names all the magic chunks you need.
+Wrap the final answer in <answer>...</answer>."""
+
 PROMPT_VERSION = 'v3'
 
 INSTRUCTIONS: dict[tuple[Protocol, Layout], str] = {
@@ -115,7 +125,7 @@ MAP_RENDERERS: dict[Layout, Callable[[ContextMap], str] | None] = {
 
 
 def _suffix_body(system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
-    parts = [INSTRUCTIONS[system.protocol, system.layout]]
+    parts = [_QUICK if system.quick else INSTRUCTIONS[system.protocol, system.layout]]
     render = MAP_RENDERERS[system.layout]
     if render is not None:
         parts.append(f'Map:\n{_point("map")}{render(cmap)}{_point("/map")}')
