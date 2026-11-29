@@ -1,5 +1,6 @@
 import copy
 import json
+import weakref
 
 import pytest
 import torch
@@ -237,6 +238,28 @@ def test_a_first_pass_map_is_built_from_the_document_cache_and_its_reads_are_rec
     assert all(r['describer'] == 'reader' and r['map_construction_reads'] > 0 for r in rows['reader'])
     assert all(r['map_construction_tokens'] > 0 for r in rows['reader'])
     assert len(rows['reader']) == len(rows['extractive']) == 8
+
+
+def test_study_releases_the_previous_cache_before_prefilling_the_next_document(tmp_path, monkeypatch):
+    from hilda import engine, study
+
+    tok = tokenizer(SMOL)
+    model = tiny_llama(len(tok))
+    monkeypatch.setattr(study, 'load_model', lambda *args: (model, tok))
+    new_cache = engine.new_cache
+    caches = []
+
+    def allocate_cache(model):
+        assert all(cache() is None for cache in caches), 'previous document cache is still live'
+        cache = new_cache(model)
+        caches.append(weakref.ref(cache))
+        return cache
+
+    monkeypatch.setattr(engine, 'new_cache', allocate_cache)
+    study.main(['--model', 'tiny', '--dataset', 'synthetic', '--lengths', '4000', '--docs', '2',
+                '--max-new-tokens', '1', '--filler', 'offline', '--systems', 'quick_flat',
+                '--frozen-views', '', '--out', str(tmp_path / 'study.jsonl')])
+    assert len(caches) == 2
 
 
 def test_a_later_run_can_leave_out_the_documents_an_earlier_run_read(tmp_path):

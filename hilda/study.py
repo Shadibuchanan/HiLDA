@@ -157,7 +157,7 @@ def main(argv=None):
             chunks = chunk_document(doc, encode)
             # the last document's cache has to be gone before the next document is read in,
             # or a long document after a long document runs out of GPU memory
-            session = scout_session = scout = state = None
+            session = first_pass = scout_session = scout = state = None
             gc.collect()
             torch.cuda.empty_cache()
             session = engine.open_document(doc, chunks)
