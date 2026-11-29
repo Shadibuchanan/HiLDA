@@ -211,6 +211,27 @@ def test_a_focus_with_reach_logs_every_chunk_it_made_visible():
     assert trace.stop_reason == 'answer'
 
 
+def test_a_trace_carries_the_probability_of_every_written_token_and_where_the_answer_starts():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    opening = '<focus magic_chunks="2"><answer>'
+    script = engine.tokenizer.encode(f'{opening} Ivo Brandt </answer>', add_special_tokens=False)
+    engine.model = Scripted(engine.model, script)
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_flat'], cmap)
+
+    assert len(trace.token_logprobs) == trace.n_generated == len(script)
+    assert all(abs(p) < 1e-3 for p in trace.token_logprobs), 'a scripted token has probability one'
+    assert trace.answer_step == len(engine.tokenizer.encode(opening, add_special_tokens=False))
+
+
+def test_an_unscripted_token_is_logged_with_a_probability_below_one():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=6)
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['full'], cmap)
+
+    assert len(trace.token_logprobs) == trace.n_generated
+    assert all(p < 0 for p in trace.token_logprobs)
+    assert trace.answer_step is None
+
+
 def test_a_repeating_response_stops_as_a_loop():
     engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=600)
     script = engine.tokenizer.encode('Chunk 1: No.\n' * 80, add_special_tokens=False)

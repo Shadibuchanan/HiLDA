@@ -167,6 +167,7 @@ class DocumentSession:
         text = _StreamText(engine.tokenizer)
         attended, steps = Counter(), Counter()
         blocks = full = input_attended = 0
+        logprobs, answer_step = [], None
         stop_reason = 'max_tokens'
         try:
             prefix_len = len(self.prefix.ids)
@@ -181,9 +182,12 @@ class DocumentSession:
                 if token in engine.stop_ids:
                     stop_reason = 'eos'
                     break
+                logprobs.append(round(float(torch.log_softmax(logits.float(), dim=-1).max()), 4))
                 delta = text.push(token)
                 if controller is not None:
                     controller.step(delta)
+                if answer_step is None and '<answer>' in text.text:
+                    answer_step = len(text.ids)
                 if '</answer>' in text.text:
                     stop_reason = 'answer'
                     break
@@ -227,6 +231,8 @@ class DocumentSession:
             used_global='global' in steps,
             wall_seconds=time.perf_counter() - started,
             input_attended=input_attended,
+            token_logprobs=logprobs,
+            answer_step=answer_step,
         )
 
 

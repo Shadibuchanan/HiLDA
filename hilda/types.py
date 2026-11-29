@@ -135,3 +135,7 @@ class Trace:
     used_global: bool
     wall_seconds: float
     input_attended: int = 0
+    # the log probability the model gave each token it wrote, and how many tokens were written when
+    # <answer> opened: a low probability inside the answer marks an answer worth a second, fuller read
+    token_logprobs: list[float] = field(default_factory=list)
+    answer_step: int | None = None
