@@ -12,6 +12,54 @@ side of each selection. Both can be compared with full attention and original De
 The runner records visible KV reads and elapsed answer time separately. Masked positions still occupy
 the cache, so a reduction in counted reads does not imply the same reduction in runtime.
 
+## Results
+
+These are development results on Gemma 4 31B, one document per cache. Reads, generated tokens and
+modeled time are relative to full attention. Intervals are 95% bootstrap intervals over documents.
+
+**Synthetic documents.** On 48 held-out questions from six documents, the refined map answered 46 at
+0.55× the reads. DA answered 46 at 2.23× and full attention answered all 48. A solver given only the
+final notes, with no document, recovered 43 of the 48 answers. The notes therefore held answers, and
+the tie with DA does not show better navigation.
+
+**LooGLE, refined map.** On 50 judged questions from 14 documents, a first-pass map answered 31.
+Adding question-driven notes lowered that to 25. The LooGLE systems below use a fixed keyword map.
+
+**LooGLE, fixed map.** 511 questions from 64 documents:
+
+| System | Right | Accuracy | Reads | Tokens | Modeled time |
+|---|---|---|---|---|---|
+| `full` | 391 | 76.5% | 1.00× | 1.00× | 1.00× |
+| `da` | 365 | 71.4% | 1.47× | 2.53× | 2.09× |
+| `static_flat` | 284 | 55.6% | 0.52× | 2.00× | 1.39× |
+| `quick_flat` | 293 | 57.3% | 0.29× | 0.54× | 0.43× |
+| `quick_flat`, then `full` on trouble | 311 | 60.9% | 0.37× | 0.59× | 0.50× |
+| `quick_flat`, then `full` on trouble or giving up | 331 | 64.8% | 0.46× | 0.69× | 0.59× |
+
+Full attention beat DA on accuracy and on time. The quick map with both retries used 28% of DA's
+modeled time and scored 6.7 points below DA (−11.3 to −1.8).
+
+**Opening neighbors.** On 334 of the 526 development questions (42 documents), with both retries,
+`quick_flat` scored 65.6%, `quick_reach1` 69.2% and `quick_reach2` 72.5%. DA scored 68.9% and full
+attention 77.2% on the same questions. `quick_reach2` against DA is +3.6 points (−1.1 to +8.4) at
+27% of DA's modeled time. Fifty-two further documents are reserved for a confirmation run that has
+not finished, so no claim that a map beats DA is supported yet.
+
+**How to read these.**
+
+- "Trouble" means no answer, a detected loop, or the token limit. `scripts/study_report.py` prints
+  that retry table from the logged rows, since decoding is greedy.
+- "Giving up" means the answer says the text lacks the fact. That rule and the modeled time were
+  computed by analysis scripts that are not in this repository.
+- Modeled time is `0.1003 s × generated tokens + 2.24 µs × attended reads`, a fit to our own runs.
+  The engine masks hidden positions and does not skip them, so wall time follows generated tokens.
+- The prompts were written while looking at some of these documents. On the 312 questions from
+  documents not inspected before the quick prompt was written, the quick map with both retries is
+  6.4 points below DA (−12.9 to +0.4).
+
+To rerun the fixed-map comparison, use the LooGLE commands under [Held-out study](#held-out-study)
+with `--model google/gemma-4-31B-it` and the document range in `--first-doc` and `--docs`.
+
 ## Layout
 
 ```text
