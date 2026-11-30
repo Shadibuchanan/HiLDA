@@ -110,7 +110,8 @@ def fmt(stats, digits=2) -> str:
 
 def systems_in(rows: list[dict]) -> list[str]:
     present = {r['system'] for r in rows}
-    return [s for s in ORDER if s in present]
+    preferred = [system for system in ORDER if system in present]
+    return preferred + sorted(present.difference(preferred))
 
 
 def heldout_table(rows: list[dict], rng) -> list[str]:

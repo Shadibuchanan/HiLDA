@@ -13,6 +13,17 @@ def row(system, question, right, reads, stop_reason='answer', answer='x'):
                 total_reads=reads, stop_reason=stop_reason, answer=answer)
 
 
+def test_report_lists_quick_maps_and_their_input_views():
+    names = ['quick_reach2@hidden', 'quick_flat', 'full', 'quick_reach1', 'da', 'quick_reach2']
+    rows = [row(name, 'q1', True, 100) for name in names]
+
+    table = study_report.retry_table(rows, np.random.default_rng(0))
+
+    assert [line.split('|')[1].strip() for line in table[2:]] == [
+        'full', 'da', 'quick_flat', 'quick_reach1', 'quick_reach2', 'quick_reach2@hidden',
+    ]
+
+
 def test_a_failed_attempt_is_answered_again_with_full_attention_and_pays_for_both():
     rows = [
         row('full', 'q1', True, 100), row('full', 'q2', True, 100), row('full', 'q3', False, 100),
