@@ -1,7 +1,7 @@
 import pytest
 
 from hilda.chunking import chunk_document
-from hilda.maps import ExtractiveDescriber, build_map, render_page
+from hilda.maps import ExtractiveDescriber, build_map, render_flat, render_page
 from hilda.prompt import build_prefix, build_suffix, user_message
 from hilda.types import SYSTEMS, Layout
 from tests.tiny_models import GEMMA4, SMOL, make_document, tokenizer
@@ -76,3 +76,26 @@ def test_page_spans_exist_only_for_the_hierarchical_map_and_decode_to_pages(setu
         else:
             assert suffix.page_spans == {}
         assert (suffix.map_tokens > 0) == (system.layout is not Layout.NONE)
+
+
+def test_the_quick_map_shows_the_same_directory_and_asks_for_the_answer_at_once(setup):
+    tok, doc, chunks, cmap = setup
+    question = doc.questions[0]
+    careful = user_message(chunks, SYSTEMS['static_flat'], cmap, question)
+    quick = user_message(chunks, SYSTEMS['quick_flat'], cmap, question)
+
+    assert render_flat(cmap) in careful and render_flat(cmap) in quick
+    assert 'copy the relevant sentences' in careful and '<local>' in careful
+    assert 'Answer from their text at once' in quick
+    assert 'copy the relevant sentences' not in quick and '<local>' not in quick
+
+
+def test_a_map_that_opens_neighbours_says_so_and_changes_nothing_else(setup):
+    tok, doc, chunks, cmap = setup
+    question = doc.questions[0]
+    quick = user_message(chunks, SYSTEMS['quick_flat'], cmap, question)
+    wide = user_message(chunks, SYSTEMS['quick_reach1'], cmap, question)
+
+    named = 'Those magic chunks are visible from then on'
+    assert named in quick
+    assert wide == quick.replace(named, 'Those magic chunks and the one on each side of each of them are visible from then on')

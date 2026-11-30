@@ -3,15 +3,22 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
 from transformers import DynamicCache
 
-from hilda.controller import CONTROLLERS, Controller
-from hilda.prompt import Prefix, build_prefix, build_suffix
-from hilda.types import Chunk, ContextMap, Document, Question, SystemSpec, Trace
+from hilda.controller import CONTROLLERS, Controller, with_neighbours
+from hilda.prompt import Prefix, build_prefix, build_suffix, build_text_suffix
+from hilda.types import Chunk, ContextMap, Document, Protocol, Question, SystemSpec, Trace
+
+# how a map system reads its instructions, map and question before it answers:
+#   open      with the whole document visible
+#   hidden    with every chunk hidden, so chunk content is learned only by opening chunks
+#   question  instructions and map with chunks hidden, the question with the document visible
+INPUT_VIEWS = ('open', 'hidden', 'question')
 
 ANSWER = re.compile(r'<answer>(.*?)(?:</answer>|\Z)', re.S)
 
@@ -83,11 +90,15 @@ class _StreamText:
 
 
 class Engine:
-    def __init__(self, model, tokenizer, max_new_tokens: int = 1024, block_size: int = 16):
+    def __init__(self, model, tokenizer, max_new_tokens: int = 1024, block_size: int = 16,
+                 input_chunk_tokens: int = 4096):
+        # input_chunk_tokens bounds the attention buffer of one forward pass; a smaller value
+        # reads the same tokens in more steps, for GPUs with little free memory
         self.model = model.eval()
         self.tokenizer = tokenizer
         self.max_new_tokens = max_new_tokens
         self.block_size = block_size
+        self.input_chunk_tokens = input_chunk_tokens
         eos = model.generation_config.eos_token_id
         self.stop_ids = {tokenizer.eos_token_id, *(eos if isinstance(eos, list) else [eos])} - {None}
 
@@ -95,7 +106,7 @@ class Engine:
     def open_document(self, doc: Document, chunks: list[Chunk]) -> DocumentSession:
         prefix = build_prefix(self.tokenizer, chunks)
         cache = new_cache(self.model)
-        prefill(self.model, list(prefix.ids), cache)
+        prefill(self.model, list(prefix.ids), cache, self.input_chunk_tokens)
         return DocumentSession(self, doc, prefix, cache)
 
 
@@ -107,25 +118,76 @@ class DocumentSession:
     cache: DynamicCache
 
     @torch.inference_mode()
-    def answer(self, question: Question, system: SystemSpec, cmap: ContextMap | None) -> Trace:
+    def ask(self, text: str, max_new_tokens: int, chunks: Sequence[int] | None = None) -> tuple[str, int, int]:
+        """Greedy reply to free text with the whole document visible, or only the given chunks of it.
+
+        Returns the reply, the tokens processed, and the KV reads. The cache is left at the prefix.
+        """
+        engine, model = self.engine, self.engine.model
+        ids = build_text_suffix(engine.tokenizer, text)
+        out = _StreamText(engine.tokenizer)
+        prefix_len = len(self.prefix.ids)
+        visible = torch.ones(prefix_len, dtype=torch.bool)
+        if chunks is not None:
+            for chunk_id, (start, end) in self.prefix.chunk_spans.items():
+                if chunk_id not in chunks:
+                    visible[start:end] = False
+        n_hidden = prefix_len - int(visible.sum())
+
+        def mask(kv_len: int) -> torch.Tensor | None:
+            return F.pad(visible, (0, kv_len - prefix_len), value=True) if n_hidden else None
+
+        reads = 0
+        try:
+            for start in range(0, len(ids), engine.input_chunk_tokens):
+                part = list(ids[start:start + engine.input_chunk_tokens])
+                before = self.cache.get_seq_length()
+                logits = forward(model, part, self.cache, mask(before + len(part)))
+                reads += len(part) * (before - n_hidden) + len(part) * (len(part) + 1) // 2
+            while len(out.ids) < max_new_tokens:
+                token = int(logits.argmax())
+                if token in engine.stop_ids:
+                    break
+                out.push(token)
+                reads += self.cache.get_seq_length() + 1 - n_hidden
+                logits = forward(model, [token], self.cache, mask(self.cache.get_seq_length() + 1))
+        finally:
+            crop_to(self.cache, len(self.prefix.ids))
+        return out.text, len(ids) + len(out.ids), reads
+
+    @torch.inference_mode()
+    def answer(self, question: Question, system: SystemSpec, cmap: ContextMap | None,
+               input_view: str = 'open') -> Trace:
+        assert input_view in INPUT_VIEWS, input_view
         started = time.perf_counter()
         engine, model = self.engine, self.engine.model
         suffix = build_suffix(engine.tokenizer, len(self.prefix.ids), system, cmap, question)
-        controller = CONTROLLERS[system.protocol](self.prefix.chunk_spans, suffix.page_spans, engine.block_size)
+        controller = CONTROLLERS[system.protocol](self.prefix.chunk_spans, suffix.page_spans, engine.block_size,
+                                                  reach=system.reach)
         text = _StreamText(engine.tokenizer)
         attended, steps = Counter(), Counter()
-        blocks = full = 0
+        blocks = full = input_attended = 0
+        logprobs, answer_step = [], None
         stop_reason = 'max_tokens'
         try:
-            logits = forward(model, list(suffix.ids), self.cache)
+            prefix_len = len(self.prefix.ids)
+            chunkless = _without_chunks(self.prefix, len(suffix.ids), model.device)
+            for lo, hi, hidden in _input_steps(suffix, system, input_view, engine.input_chunk_tokens):
+                mask = chunkless[:prefix_len + hi] if hidden else None
+                logits = forward(model, list(suffix.ids[lo:hi]), self.cache, mask)
+                visible_before = int(chunkless[:prefix_len + lo].sum()) if hidden else prefix_len + lo
+                input_attended += (hi - lo) * visible_before + (hi - lo) * (hi - lo + 1) // 2
             while True:
                 token = int(logits.argmax())
                 if token in engine.stop_ids:
                     stop_reason = 'eos'
                     break
+                logprobs.append(round(float(torch.log_softmax(logits.float(), dim=-1).max()), 4))
                 delta = text.push(token)
                 if controller is not None:
                     controller.step(delta)
+                if answer_step is None and '<answer>' in text.text:
+                    answer_step = len(text.ids)
                 if '</answer>' in text.text:
                     stop_reason = 'answer'
                     break
@@ -163,11 +225,32 @@ class DocumentSession:
             attended_blocks=blocks,
             full_attention_tokens=full,
             tag_events=events,
-            focused_chunks=_valid_ids(events, 'focus'),
+            # the chunks a focus made visible; the tag events keep the ids the model wrote
+            focused_chunks=with_neighbours(_valid_ids(events, 'focus'), system.reach, self.prefix.chunk_spans),
             routed_pages=_valid_ids(events, 'route'),
             used_global='global' in steps,
             wall_seconds=time.perf_counter() - started,
+            input_attended=input_attended,
+            token_logprobs=logprobs,
+            answer_step=answer_step,
         )
+
+
+def _without_chunks(prefix: Prefix, n_input: int, device) -> torch.Tensor:
+    mask = torch.ones(len(prefix.ids) + n_input, dtype=torch.bool, device=device)
+    for start, end in prefix.chunk_spans.values():
+        mask[start:end] = False
+    return mask
+
+
+def _input_steps(suffix, system: SystemSpec, input_view: str, step_tokens: int) -> list[tuple[int, int, bool]]:
+    """(start, end, chunks hidden) for each forward pass over a question's input, in order."""
+    hide = system.protocol is Protocol.MAP and input_view != 'open'
+    cut = suffix.question_start if hide and input_view == 'question' else len(suffix.ids)
+    steps = []
+    for lo, hi, hidden in ((0, cut, hide), (cut, len(suffix.ids), False)):
+        steps += [(s, min(s + step_tokens, hi), hidden) for s in range(lo, hi, step_tokens)]
+    return steps
 
 
 LOOP_WINDOW = 160

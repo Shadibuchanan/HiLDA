@@ -49,6 +49,20 @@ def test_route_shows_one_page_and_focus_shows_chunks():
     assert visible(c) == set()
 
 
+def test_a_focus_with_reach_also_shows_the_chunks_next_to_the_named_ones():
+    c = MapController(CHUNKS, PAGES, reach=1)
+    c.step('<focus magic_chunks="1">')
+    assert visible(c) == {'c1', 'c2'}
+    assert c.mode == 'focus'
+
+    c.step('<focus magic_chunks="2">')
+    assert visible(c) == {'c1', 'c2', 'c3'}
+    assert c.events[-1].ids == (2,)
+
+    c.step('<focus magic_chunks="9">')
+    assert visible(c) == set()
+
+
 def test_local_hides_everything_and_global_shows_everything():
     c = hier()
     c.step('<focus magic_chunks="2"><local>')

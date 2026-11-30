@@ -58,6 +58,8 @@ class ContextMap:
     pages: tuple[DirectoryPage, ...]
     shortcuts: tuple[str, ...] = ()
     construction_tokens: int = 0
+    # what refinement has learned about the document, shown above the directory
+    notes: str = ''
 
 
 class Protocol(Enum):
@@ -78,6 +80,12 @@ class SystemSpec:
     protocol: Protocol
     layout: Layout
     refined: bool = False
+    # answers as soon as its chunks are open, without copying sentences or writing notes first:
+    # the copying is where a map answer spends twice the tokens of full attention and where it loops
+    quick: bool = False
+    # a focus also opens this many chunks on each side of every chunk it names: about half of the gold
+    # chunks a quick answer never opened sit next to one it did, and opening costs no written tokens
+    reach: int = 0
 
 
 SYSTEMS: dict[str, SystemSpec] = {
@@ -87,6 +95,11 @@ SYSTEMS: dict[str, SystemSpec] = {
         SystemSpec('da', Protocol.DA, Layout.NONE),
         SystemSpec('static_flat', Protocol.MAP, Layout.FLAT),
         SystemSpec('static_hier', Protocol.MAP, Layout.HIERARCHICAL),
+        SystemSpec('quick_flat', Protocol.MAP, Layout.FLAT, quick=True),
+        SystemSpec('quick_reach1', Protocol.MAP, Layout.FLAT, quick=True, reach=1),
+        SystemSpec('quick_reach2', Protocol.MAP, Layout.FLAT, quick=True, reach=2),
+        SystemSpec('refined_flat', Protocol.MAP, Layout.FLAT, refined=True),
+        SystemSpec('refined_hier', Protocol.MAP, Layout.HIERARCHICAL, refined=True),
     )
 }
 
@@ -121,3 +134,8 @@ class Trace:
     routed_pages: list[int]
     used_global: bool
     wall_seconds: float
+    input_attended: int = 0
+    # the log probability the model gave each token it wrote, and how many tokens were written when
+    # <answer> opened: a low probability inside the answer marks an answer worth a second, fuller read
+    token_logprobs: list[float] = field(default_factory=list)
+    answer_step: int | None = None

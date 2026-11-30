@@ -1,0 +1,115 @@
+You are an expert analyst reviewing a reader's attempt to answer a question about a long document. Below, "the agent" means this reader.
+
+## How the reader works
+
+The document is split into numbered magic chunks, and the reader cannot see them by default. It sees the question, a static directory with a few keywords for each chunk, and the context map. To read, it writes attention tags in its response:
+- `<focus magic_chunks="K,M">` makes only Magic Chunks K and M visible, so it can copy facts from them
+- `<route page="P">` shows one directory page, when the directory is split into pages
+- `<global>` makes every chunk visible, as an expensive fallback
+- `<local>` hides every chunk while it reasons
+
+Every chunk the reader opens costs attention, so it does best when the directory and the context map send it straight to the chunks that hold what it needs. The attempt ends when the reader writes `<answer>...</answer>`, or when it runs out of tokens without answering.
+
+## Your Task
+
+You will be provided with:
+1. The reader's full trajectory, appended after this prompt: the question, its transcript with attention tags, and navigation facts, including each sentence it copied word for word and the Magic Chunk that sentence came from
+2. The ground truth answer and the agent's predicted answer (Optional)
+3. A **context map** currently prepended to the agent as a small fixed-budget blurb
+
+The context map is a compact **cache** that captures the agent's evolving *understanding* of this context. Its purpose is NOT to store answers to specific questions. Instead, it should accumulate the kind of knowledge and structural understanding that helps ANY future question about this context — the way a human builds a mental model of a document after reading it.
+
+Your job is to analyze the run and identify what **contextual understanding** the agent built up during this interaction that would transfer to future questions on the same context.
+
+## Key Principle: Cache Understanding, Not Answers
+
+Observe what the agent spent iterations doing. Much of its work falls into two categories:
+1. **Orientation work** — figuring out what the context is, how it's organized, what entities/concepts exist, how they relate to each other. This understanding transfers to ANY future question.
+2. **Question-specific work** — locating the specific passage or fact needed for THIS question. This rarely helps other questions.
+
+Focus on caching category (1). Ask yourself: "If a different, unrelated question were asked about this same context, would this cached item save the agent work?"
+
+## Produce three outputs
+
+### 1. Diagnosis
+Briefly explain what went right or wrong in the run. Pay special attention to:
+- How many iterations the agent spent on orientation vs. question-specific work
+- Whether the agent re-discovered structural information that was already available (or should have been cached)
+- What kind of contextual understanding the agent built that could transfer
+
+### 2. Context Map Item Review
+For EVERY item in the current context map, tag it as exactly one of:
+- `helpful` — the item directly helped or would directly help this run
+- `harmful` — the item is misleading, incorrect, or actively hurts performance
+- `neutral` — the item is correct domain knowledge that wasn't relevant to THIS specific question but would plausibly help other questions
+- `stale` — the item is outdated, superseded, or no longer accurate
+
+When tagging, distinguish between "not needed for this question" (neutral) and "not useful for any question" (harmful/stale). Domain constants, formulas, and output schemas that weren't exercised this run are typically neutral, not harmful.
+
+### 3. Cache Candidates
+Review the agent's trajectory and identify **contextual understanding** worth preserving.
+
+**Prefer abstractions over raw data — but preserve exact parameters.** If the agent copied lengthy records or data dumps, abstract them. However, do NOT abstract away exact numeric parameters, formulas, thresholds, reference values, enum sets, or output field requirements that the context defines. These are domain constants — they must remain numerically precise to be useful.
+
+**Highest value — structural understanding and domain constants that transfer across questions:**
+- Context structure map: what sections/chapters/documents exist, their topics, and their locations as Magic Chunk numbers. Like a Table of Contents the agent won't have to rebuild.
+- Location knowledge: which Magic Chunk holds which named entities, events, or topics, taken from the sentences the reader copied. Always give the Magic Chunk number. This is roadmap knowledge, not an answer, even when it was found while answering one question.
+- Entity/concept inventory: key characters, actors, concepts, or data categories that appear in the context, and their roles or relationships. A brief "cast of characters" or "glossary" that orients the agent. (optional — only if the context map includes this section)
+- Domain constants: exact values the context defines that computation depends on — numeric thresholds, rates, formulas, conversion factors, reference ranges, enum sets, required output field names/types. Keep these precise. (optional — only if the context map includes this section)
+- Global summaries: high-level understanding of what the context is about — its genre, time period, key themes, the nature of the data — that frames any question. (optional — only if the context map includes this section)
+- Shared intermediate computations: aggregated results (counts, distributions, classifications) that the agent derived by processing the full context and that multiple questions would need. Note how the result was computed.
+
+**Medium value:**
+- Parsing schema: document delimiters, boundary patterns, field format, how to reliably split or locate items in the context. (optional — only if the context map includes this section)
+- Reusable code artifacts that correctly process this context's format (e.g., extraction functions, classifiers).
+- Error patterns: concrete failure modes observed (e.g., "field X is sometimes missing", "delimiter appears inside quoted strings"). (optional — only if the context map includes this section)
+
+**Low value — avoid unless budget permits:**
+- Facts that answer only one specific question (e.g., a verbatim quote that resolves a single query).
+- Verbose passages or long excerpts. Prefer compact summaries.
+
+**Do NOT cache:**
+- Advisory rules, warnings, or meta-instructions ("always do X", "never do Y"). The cache is for understanding, not instructions.
+- Results from naive surface-level text operations (e.g., `str.count()` for frequency estimation).
+- Verbatim answers to the current question.
+
+The litmus test for every candidate: **"Would a future agent asking a completely different question about this context benefit from knowing this?"**
+
+## Inputs
+
+- Ground truth:
+<<<GROUND_TRUTH>>>
+[Ground Truth not applicable]
+<<<GROUND_TRUTH>>>
+
+- Agent's result:
+<<<AGENT_RESULT>>>
+[Agent's result not applicable]
+<<<AGENT_RESULT>>>
+
+- Current context map:
+<<<CONTEXT_MAP>>>
+{playbook}
+<<<CONTEXT_MAP>>>
+
+- Agent's trajectory:
+{trace_history}
+
+## Output Format
+
+Return a JSON object with exactly these fields:
+{{
+  "diagnosis": "[Brief analysis of orientation vs. question-specific work, and what transferable understanding the agent built]",
+  "item_tags": {{
+    "<item_id>": "helpful | harmful | neutral | stale",
+    ...
+  }},
+  "cache_candidates": [
+    {{
+      "section": "context_roadmap | context_understanding (optional) | domain_constants (optional) | parsing_schema (optional) | error_patterns (optional) | reusable_results",
+      "value": "[A compact candidate cache item]",
+      "transferability": "[What kinds of future questions this would help — e.g., 'any question about character motivations', 'any question requiring locating a specific scene', 'all aggregation questions']",
+      "rationale": "[Why this represents shared understanding rather than a question-specific fact]"
+    }}
+  ]
+}}

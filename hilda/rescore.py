@@ -37,9 +37,10 @@ def _synthetic_questions(rows: list[dict], loogle_path: str | None) -> dict:
         base = seed * 1_000_003 + zlib.crc32(split.encode())
         lengths = sorted({int(r['length_bucket'][:-1]) * 1000 for r in group})
         docs = 1 + max(int(r['doc_id'].rsplit('-', 1)[1]) - base for r in group)
+        paired = any(r['question_id'].endswith('r') for r in group)
         for doc in load_synthetic(lengths, docs, seed, split,
                                   lambda t: len(tokenizer.encode(t, add_special_tokens=False)),
-                                  filler_path=loogle_path):
+                                  filler_path=loogle_path, paired=paired):
             out.update({(doc.id, q.id): q for q in doc.questions})
     return out
 
@@ -62,11 +63,15 @@ def rebuild_questions(rows: list[dict], loogle_path: str | None) -> dict[tuple[s
 
 
 def rescore_row(row: dict, question: Question) -> dict:
-    fields = {k: row[k] for k in TRACE_FIELDS}
+    fields = {k: row[k] for k in TRACE_FIELDS if k in row}
+    if 'input_attended' not in fields:
+        # rows from before input reads were recorded all read their input with the document visible
+        n = row['suffix_tokens']
+        fields['input_attended'] = n * row['prefix_tokens'] + n * (n + 1) // 2
     fields['tag_events'] = [TagEvent(**{**e, 'ids': tuple(e['ids']), 'invalid_ids': tuple(e['invalid_ids'])})
                             for e in row['tag_events']]
     trace = Trace(**fields)
-    return {**row, **score(trace, question, frozenset(row['gold_chunks'])),
+    return {**row, 'input_attended': trace.input_attended, **score(trace, question, frozenset(row['gold_chunks'])),
             'gold_answers': list(question.answers), 'question_kind': question.kind}
 
 

@@ -51,9 +51,11 @@ class MapController(_Recording, DeclarativeAttention):
     # source chunks keep ids 1..N; directory page P lives at internal id -P, so a page
     # number the model writes can never collide with a chunk id
 
-    def __init__(self, chunk_spans: dict[int, Span], page_spans: dict[int, Span], block_size: int = 16):
+    def __init__(self, chunk_spans: dict[int, Span], page_spans: dict[int, Span], block_size: int = 16,
+                 reach: int = 0):
         super().__init__({**chunk_spans, **{-p: span for p, span in page_spans.items()}}, block_size=block_size)
         self.source_chunks = frozenset(chunk_spans)
+        self.reach = reach
         self.pages = frozenset(page_spans)
         self.active_chunks = set()
         self.on('focus', _focus_source)
@@ -77,9 +79,15 @@ class MapController(_Recording, DeclarativeAttention):
         return 'route' if self.active_chunks else 'local'
 
 
+def with_neighbours(ids, reach: int, valid) -> list[int]:
+    """Each valid chunk id with the `reach` chunks on either side of it, in first-seen order."""
+    named = (c for c in ids if c in valid)
+    return list(dict.fromkeys(i for c in named for i in range(c - reach, c + reach + 1) if i in valid))
+
+
 def _focus_source(machine: MapController, attrs):
     value = next((attrs[n] for n in CHUNK_ATTRS if n in attrs), '')
-    machine.active_chunks = parse_chunk_ids(value) & machine.source_chunks
+    machine.active_chunks = set(with_neighbours(sorted(parse_chunk_ids(value)), machine.reach, machine.source_chunks))
 
 
 def _route(machine: MapController, attrs):
@@ -89,8 +97,8 @@ def _route(machine: MapController, attrs):
 
 Controller = DAController | MapController
 
-CONTROLLERS: dict[Protocol, Callable[[dict[int, Span], dict[int, Span], int], Controller | None]] = {
-    Protocol.DIRECT: lambda chunk_spans, page_spans, block_size: None,
-    Protocol.DA: lambda chunk_spans, page_spans, block_size: DAController(chunk_spans, block_size),
+CONTROLLERS: dict[Protocol, Callable[..., Controller | None]] = {
+    Protocol.DIRECT: lambda chunk_spans, page_spans, block_size, reach=0: None,
+    Protocol.DA: lambda chunk_spans, page_spans, block_size, reach=0: DAController(chunk_spans, block_size),
     Protocol.MAP: MapController,
 }

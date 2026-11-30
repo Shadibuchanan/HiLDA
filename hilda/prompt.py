@@ -19,14 +19,30 @@ assert _DA != DEFAULT_INSTRUCTIONS, 'DEFAULT_INSTRUCTIONS wording changed upstre
 
 _MAP_FOCUS = '- <focus magic_chunks="K,M">: only magic chunks K and M are visible. Use to extract verbatim facts.'
 _MAP_LOCAL = '- <local>: no magic chunks are visible. Use to plan and synthesize facts already extracted.'
-_MAP_CLOSE = """You can read only visible text. Naming a hidden magic chunk does not show it.
+_MAP_CLOSE = """A directory line says what a magic chunk is about. It is not the chunk's text, which is visible only inside a <focus> block that names the chunk.
+You can read only visible text. Naming a hidden magic chunk does not show it.
 Write each mode as a block, for example <focus magic_chunks="3">copy the relevant sentences</focus>.
 Closing a block returns to the view from before it opened.
 If the visible magic chunks do not contain what you need, close the block and focus on other magic chunks, or use <global>.
 Use at least one <focus> block, end with a <local> block committing to the final answer,
 and wrap the final answer in <answer>...</answer>."""
 
-PROMPT_VERSION = 'v2'
+_REACH = {0: 'Those magic chunks', 1: 'Those magic chunks and the one on each side of each of them',
+          2: 'Those magic chunks and the two on each side of each of them'}
+
+
+def _quick(reach: int) -> str:
+    return f"""{_ANSWER_BELOW}
+The magic chunks start hidden. The directory below describes every magic chunk and stays visible,
+together with the question and your response.
+A directory line says what a magic chunk is about. It is not the chunk's text.
+Start your response with <focus magic_chunks="K,M">, naming every magic chunk that can hold part of the answer.
+{_REACH[reach]} are visible from then on, and the others stay hidden.
+Answer from their text at once. Do not copy sentences from them and do not write notes.
+If their text does not hold the answer, write a new <focus magic_chunks="..."> that names all the magic chunks you need.
+Wrap the final answer in <answer>...</answer>."""
+
+PROMPT_VERSION = 'v3'
 
 INSTRUCTIONS: dict[tuple[Protocol, Layout], str] = {
     (Protocol.DIRECT, Layout.NONE): f'{_ANSWER_BELOW}\nWrap the final answer in <answer>...</answer>.',
@@ -60,6 +76,7 @@ class Suffix:
     ids: tuple[int, ...]
     page_spans: dict[int, Span]
     map_tokens: int
+    question_start: int
 
 
 def build_prefix(tokenizer, chunks: list[Chunk]) -> Prefix:
@@ -81,7 +98,13 @@ def build_suffix(tokenizer, prefix_len: int, system: SystemSpec, cmap: ContextMa
         if f'p{page.id}' in points
     }
     map_tokens = points['/map'] - points['map'] if 'map' in points else 0
-    return Suffix(tuple(ids[cut:]), page_spans, map_tokens)
+    return Suffix(tuple(ids[cut:]), page_spans, map_tokens, points['question'] - cut)
+
+
+def build_text_suffix(tokenizer, text: str) -> tuple[int, ...]:
+    """Token ids that continue the shared prefix with free text and end the user turn."""
+    ids, points = _encode(_chat(tokenizer, PREAMBLE + _point('suffix') + text), tokenizer)
+    return tuple(ids[points['suffix']:])
 
 
 def user_message(chunks: list[Chunk], system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
@@ -107,11 +130,11 @@ MAP_RENDERERS: dict[Layout, Callable[[ContextMap], str] | None] = {
 
 
 def _suffix_body(system: SystemSpec, cmap: ContextMap | None, question: Question) -> str:
-    parts = [INSTRUCTIONS[system.protocol, system.layout]]
+    parts = [_quick(system.reach) if system.quick else INSTRUCTIONS[system.protocol, system.layout]]
     render = MAP_RENDERERS[system.layout]
     if render is not None:
         parts.append(f'Map:\n{_point("map")}{render(cmap)}{_point("/map")}')
-    parts.append(f'Question:\n{question.text.strip()}')
+    parts.append(f'{_point("question")}Question:\n{question.text.strip()}')
     return '\n\n'.join(parts)
 
 

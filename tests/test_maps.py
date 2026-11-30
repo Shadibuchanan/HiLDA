@@ -7,6 +7,8 @@ from hilda.maps import (
     ROOT_BUDGET,
     ExtractiveDescriber,
     LLMDescriber,
+    READ_PAGE_BUDGET,
+    ReadingDescriber,
     build_map,
     render_flat,
     render_page,
@@ -43,7 +45,7 @@ def count(text):
 
 
 def chunk_ids_in(text):
-    return {int(m) for m in re.findall(r'Magic Chunk (\d+)', text)}
+    return {int(m) for m in re.findall(r'About chunk (\d+)', text)}
 
 
 @pytest.mark.parametrize('n_chunks', [8, 16, 32])
@@ -121,3 +123,30 @@ def test_llm_describer_counts_construction_tokens_and_keeps_aliases_grounded():
     assert count(render_page(cmap.pages[0])) <= PAGE_BUDGET
     for entry, chunk in zip(cmap.pages[0].entries, chunks):
         assert all(alias.lower() in chunk.text.lower() for alias in entry.aliases)
+
+
+def test_a_first_pass_map_reads_each_chunk_alone_and_keeps_only_aliases_the_chunk_holds():
+    chunks = make_chunks(10)
+
+    class Reader:
+        tokens_used = 0
+
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, prompt, max_new_tokens, chunks=None):
+            self.calls.append((prompt, chunks))
+            self.tokens_used += 50
+            (chunk_id,) = chunks
+            return f'Description: what chunk {chunk_id} states.\nAliases: Port Halden; Mount Nowhere'
+
+    reader = Reader()
+    cmap = build_map(chunks, ReadingDescriber(reader), count, READ_PAGE_BUDGET)
+
+    assert [visible for _, visible in reader.calls] == [[c.id] for c in chunks]
+    assert all(f'Magic Chunk {c.id} ' in prompt for (prompt, _), c in zip(reader.calls, chunks))
+    entries = [e for page in cmap.pages for e in page.entries]
+    assert [e.description for e in entries] == [f'what chunk {c.id} states.' for c in chunks]
+    assert all(e.aliases == ('Port Halden',) for e in entries)
+    assert cmap.construction_tokens == 500
+    assert all(count(render_page(page)) <= READ_PAGE_BUDGET for page in cmap.pages)

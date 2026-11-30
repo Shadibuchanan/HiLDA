@@ -10,7 +10,7 @@ from hilda.controller import CONTROLLERS
 from hilda.engine import Engine, forward, kv_mask, new_cache, prefill
 from hilda.maps import ExtractiveDescriber, build_map
 from hilda.prompt import build_suffix
-from hilda.types import SYSTEMS, Protocol
+from hilda.types import SYSTEMS, Layout, Protocol
 from tests.tiny_models import GEMMA4, SMOL, TINY_MODELS, make_document, tiny_llama, tokenizer
 
 PROMPT_LEN = 48
@@ -108,14 +108,14 @@ def test_accounting_matches_each_system_initial_visibility():
 
         assert trace.full_attention_tokens == sum(kv_lens)
         expected_mode, hidden = {
-            'full': ('direct', 0),
-            'da': ('global', 0),
-            'static_flat': ('local', hidden_chunks),
-            'static_hier': ('local', hidden_chunks + hidden_pages),
-        }[system.name]
+            (Protocol.DIRECT, Layout.NONE): ('direct', 0),
+            (Protocol.DA, Layout.NONE): ('global', 0),
+            (Protocol.MAP, Layout.FLAT): ('local', hidden_chunks),
+            (Protocol.MAP, Layout.HIERARCHICAL): ('local', hidden_chunks + hidden_pages),
+        }[system.protocol, system.layout]
         assert trace.steps_by_mode == {expected_mode: steps}
         assert trace.attended_by_mode == {expected_mode: sum(kv_lens) - steps * hidden}
-        assert (trace.map_tokens > 0) == system.name.startswith('static')
+        assert (trace.map_tokens > 0) == (system.protocol is Protocol.MAP)
         if system.name == 'full':
             assert trace.attended_blocks == sum(-(-n // 16) for n in kv_lens)
 
@@ -184,6 +184,52 @@ def test_focusing_every_chunk_counts_as_global():
 
     assert trace.used_global
     assert 'global' in trace.steps_by_mode
+
+
+def test_a_quick_answer_is_written_with_its_opened_chunks_still_visible():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    answer = '<answer> Ivo Brandt </answer>'
+    script = f'<focus magic_chunks="2">{answer}'
+    engine.model = Scripted(engine.model, engine.tokenizer.encode(script, add_special_tokens=False))
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_flat'], cmap)
+
+    assert trace.stop_reason == 'answer'
+    assert trace.answer == 'Ivo Brandt'
+    assert trace.focused_chunks == [2]
+    assert not trace.used_global
+    assert trace.steps_by_mode['focus'] >= len(engine.tokenizer.encode(answer, add_special_tokens=False)) - 1
+
+
+def test_a_focus_with_reach_logs_every_chunk_it_made_visible():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    script = '<focus magic_chunks="2"><answer> Ivo Brandt </answer>'
+    engine.model = Scripted(engine.model, engine.tokenizer.encode(script, add_special_tokens=False))
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_reach1'], cmap)
+
+    assert trace.focused_chunks == [1, 2, 3]
+    assert [e.ids for e in trace.tag_events if e.tag == 'focus' and not e.closing] == [(2,)]
+    assert trace.stop_reason == 'answer'
+
+
+def test_a_trace_carries_the_probability_of_every_written_token_and_where_the_answer_starts():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=200)
+    opening = '<focus magic_chunks="2"><answer>'
+    script = engine.tokenizer.encode(f'{opening} Ivo Brandt </answer>', add_special_tokens=False)
+    engine.model = Scripted(engine.model, script)
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['quick_flat'], cmap)
+
+    assert len(trace.token_logprobs) == trace.n_generated == len(script)
+    assert all(abs(p) < 1e-3 for p in trace.token_logprobs), 'a scripted token has probability one'
+    assert trace.answer_step == len(engine.tokenizer.encode(opening, add_special_tokens=False))
+
+
+def test_an_unscripted_token_is_logged_with_a_probability_below_one():
+    engine, doc, chunks, cmap = build('llama', SMOL, max_new_tokens=6)
+    trace = engine.open_document(doc, chunks).answer(doc.questions[0], SYSTEMS['full'], cmap)
+
+    assert len(trace.token_logprobs) == trace.n_generated
+    assert all(p < 0 for p in trace.token_logprobs)
+    assert trace.answer_step is None
 
 
 def test_a_repeating_response_stops_as_a_loop():
@@ -265,7 +311,7 @@ def test_rescoring_restores_scores_from_rebuilt_questions(tmp_path):
     stale = []
     for line in fresh:
         row = json.loads(line)
-        del row['gold_answers'], row['question_kind']
+        del row['gold_answers'], row['question_kind'], row['input_attended'], row['attended_input']
         row['correct'], row['em'] = not row['correct'], 0.5
         stale.append(json.dumps(row))
     out.write_text(''.join(line + chr(10) for line in stale))

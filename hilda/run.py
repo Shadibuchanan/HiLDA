@@ -9,7 +9,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer
 
 from hilda.chunking import chunk_document, evidence_chunk_ids
-from hilda.engine import Engine
+from hilda.engine import INPUT_VIEWS, Engine
 from hilda.maps import ExtractiveDescriber, LLMDescriber, build_map
 from hilda.prompt import PROMPT_VERSION
 from hilda.types import SYSTEMS, Protocol
@@ -22,6 +22,9 @@ def load_model(model_id: str, dtype: str = 'bfloat16', device: str = 'auto'):
     # Gemma 4 checkpoints are multimodal wrappers; AutoModelForCausalLM maps them in
     # current transformers, and the image-text class is the fallback for ones it does not
     tokenizer = AutoTokenizer.from_pretrained(model_id)
+    if device == 'auto' and torch.cuda.device_count() > 1:
+        # a model split over several GPUs needs room on each for its share of the KV cache
+        device = 'balanced'
     kwargs = dict(dtype=getattr(torch, dtype), device_map=device, output_loading_info=True)
     try:
         model, info = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
@@ -51,7 +54,8 @@ def _synthetic(args, count_tokens):
     from hilda.data.loogle import resolve_path
     lengths = [int(n) for n in args.lengths.split(',')]
     filler_path = resolve_path(args.loogle_path) if args.filler == 'loogle' else None
-    return load_synthetic(lengths, args.docs, args.seed, args.split, count_tokens, filler_path=filler_path)
+    return load_synthetic(lengths, args.docs, args.seed, args.split, count_tokens, filler_path=filler_path,
+                          paired=getattr(args, 'paired', False))
 
 
 def _loogle(args, count_tokens):
@@ -79,6 +83,15 @@ def completed(path: Path) -> set[tuple[str, str, str]]:
     return {(r['doc_id'], r['question_id'], r['system']) for r in rows}
 
 
+def scored_row(trace, question, chunks, meta: dict) -> dict:
+    from hilda.metrics import score
+
+    gold = evidence_chunk_ids(question, chunks)
+    return {**asdict(trace), **score(trace, question, gold), **meta, 'gold_chunks': sorted(gold),
+            'gold_answers': list(question.answers), 'question_kind': question.kind,
+            'question_text': question.text}
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description='Run HiLDA baselines and static map systems.')
     p.add_argument('--model', required=True)
@@ -93,19 +106,22 @@ def parse_args(argv=None):
                    help='synthetic haystack prose; offline is repetitive placeholder text for smoke tests')
     p.add_argument('--describer', choices=DESCRIBERS, default='extractive')
     p.add_argument('--max-new-tokens', type=int, default=1024)
+    p.add_argument('--input-chunk-tokens', type=int, default=4096,
+                   help='tokens per forward pass when reading the document and each question')
     p.add_argument('--dtype', default='bfloat16')
     p.add_argument('--device', default='auto')
+    p.add_argument('--input-view', choices=INPUT_VIEWS, default='open',
+                   help='how map systems read their instructions, map and question (see hilda.engine)')
     p.add_argument('--out', default='results/run.jsonl')
     args = p.parse_args(argv)
-    unknown = set(args.systems.split(',')) - set(SYSTEMS)
+    static = {name for name, spec in SYSTEMS.items() if not spec.refined}
+    unknown = set(args.systems.split(',')) - static
     if unknown:
-        p.error(f'unknown systems {sorted(unknown)}; choose from {sorted(SYSTEMS)}')
+        p.error(f'unknown systems {sorted(unknown)}; choose from {sorted(static)} (refined systems run in hilda.study)')
     return args
 
 
 def main(argv=None):
-    from hilda.metrics import score
-
     args = parse_args(argv)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -120,10 +136,11 @@ def main(argv=None):
         return len(encode(text))
 
     systems = [SYSTEMS[name] for name in args.systems.split(',')]
-    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens)
+    engine = Engine(model, tokenizer, max_new_tokens=args.max_new_tokens,
+                    input_chunk_tokens=args.input_chunk_tokens)
     describer = DESCRIBERS[args.describer](model, tokenizer)
     run_meta = {'model': args.model, 'describer': args.describer, 'prompt_version': PROMPT_VERSION,
-                'seed': args.seed, 'split': args.split,
+                'seed': args.seed, 'split': args.split, 'input_view': args.input_view,
                 **attention_layout(model)}
 
     with out.open('a', encoding='utf-8') as sink:
@@ -143,10 +160,8 @@ def main(argv=None):
                 'map_construction_tokens': cmap.construction_tokens if cmap else None,
             }
             for question, system in pending:
-                trace = session.answer(question, system, cmap)
-                gold = evidence_chunk_ids(question, chunks)
-                row = {**asdict(trace), **score(trace, question, gold), **doc_meta, 'gold_chunks': sorted(gold),
-                       'gold_answers': list(question.answers), 'question_kind': question.kind}
+                trace = session.answer(question, system, cmap, args.input_view)
+                row = scored_row(trace, question, chunks, doc_meta)
                 sink.write(json.dumps(row) + '\n')
                 sink.flush()
                 print(f'{doc.id} {question.id} {system.name}: {trace.stop_reason} '
